@@ -16,3 +16,10 @@
   конфигурации без перезаписи существующего файла.
 - Стабильная JSON-модель рекомендаций с severity, confidence, evidence и
   классом изменения.
+- Объединение явного inventory с seed-discovery, проверка согласованного
+  `Primary/Synced` view и capability detection для MariaDB 10.6+.
+- Read-only SQL collector для global variables/status, `wsrep_*` topology и
+  ограниченного top-100 Performance Schema digests.
+- SSH collector Linux-метрик с проверкой `known_hosts`, повторным использованием
+  соединения, независимыми источниками `/proc`, PSI, cgroup, disk, network и
+  filesystem и явными quality flags при частичном сборе.

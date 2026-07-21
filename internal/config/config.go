@@ -125,10 +125,11 @@ type SQLConfig struct {
 }
 
 type SSHConfig struct {
-	Address  string `yaml:"address"`
-	User     string `yaml:"user"`
-	Password string `yaml:"password,omitempty"`
-	KeyPath  string `yaml:"key_path,omitempty"`
+	Address        string `yaml:"address"`
+	User           string `yaml:"user"`
+	Password       string `yaml:"password,omitempty"`
+	KeyPath        string `yaml:"key_path,omitempty"`
+	KnownHostsPath string `yaml:"known_hosts_path,omitempty"`
 }
 
 func defaults() Config {
@@ -163,9 +164,10 @@ func Example() Config {
 			Password: "change-me",
 		},
 		SSH: SSHConfig{
-			Address: "127.0.0.1:22",
-			User:    "maricap",
-			KeyPath: "/var/lib/maricap/.ssh/id_ed25519",
+			Address:        "127.0.0.1:22",
+			User:           "maricap",
+			KeyPath:        "/var/lib/maricap/.ssh/id_ed25519",
+			KnownHostsPath: "/var/lib/maricap/.ssh/known_hosts",
 		},
 	}
 	cfg.Clusters = []ClusterConfig{{ID: "production", Seeds: []NodeConfig{node}, Nodes: []NodeConfig{node}}}
