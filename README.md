@@ -2,7 +2,7 @@
 
 MariCap — Go-контроллер длительного анализа нагрузки MariaDB 10.6+ Galera
 Cluster. Он собирает SQL и Linux-метрики, моделирует потерю одного узла,
-рассчитывает безопасные лимиты и необходимые CPU/RAM/disk-ресурсы. По умолчанию
+рассчитывает безопасные лимиты и необходимые CPU/RAM/disk/network-ресурсы. По умолчанию
 все операции read-only.
 
 ## Что рассчитывается
@@ -13,7 +13,7 @@ Cluster. Он собирает SQL и Linux-метрики, моделирует
 - `innodb_buffer_pool_size`, temporary table limits и Galera applier threads по
   совокупности counters и resource pressure;
 - `gcache.size` из p95 скорости write-set, IST-окна и запаса;
-- минимальные CPU cores, RAM и disk throughput для N-1;
+- минимальные CPU cores, RAM, disk и network throughput для N-1;
 - top query digests из Performance Schema без отправки SQL-текста во внешнее
   хранилище.
 
@@ -47,8 +47,10 @@ chmod 0600 maricap.yml
 
 Каждый sample сначала атомарно сохраняется в SQLite WAL, затем отправляется
 Prometheus remote-write в VictoriaMetrics. Неотправленные samples остаются в
-очереди. По умолчанию SQLite хранит raw 7 дней и почасовые digest 90 дней;
-VictoriaMetrics в готовом Compose — 12 месяцев.
+очереди и повторно выгружаются несколькими bounded batch. При частичной истории
+VictoriaMetrics отчёт объединяет её с локальным SQLite. По умолчанию SQLite
+хранит raw 7 дней и почасовые digest 90 дней; VictoriaMetrics в готовом
+Compose — 12 месяцев.
 
 Counter rates вычисляются по дельтам без `FLUSH STATUS`, с пропуском reset и
 длинных разрывов. Completeness берётся по худшему узлу, поэтому доступность

@@ -8,15 +8,17 @@ import (
 
 type ConnectionNode struct {
 	ID            string
+	Role          string
 	Weight        int
 	ObservedPeak  float64
 	MemorySafeCap int
 }
 
 type ConnectionInput struct {
-	PoolPeak float64
-	Headroom float64
-	Nodes    []ConnectionNode
+	PoolPeak       float64
+	PoolPeakByRole map[string]float64
+	Headroom       float64
+	Nodes          []ConnectionNode
 }
 
 type ConnectionNodeResult struct {
@@ -44,6 +46,9 @@ func ConnectionCapacity(input ConnectionInput) (ConnectionResult, error) {
 		if node.ID == "" || node.Weight <= 0 {
 			return ConnectionResult{}, fmt.Errorf("node id and positive weight are required")
 		}
+		if node.Role != "" && node.Role != "read" && node.Role != "write" && node.Role != "both" {
+			return ConnectionResult{}, fmt.Errorf("node %s has invalid role %q", node.ID, node.Role)
+		}
 	}
 	result := ConnectionResult{Nodes: make([]ConnectionNodeResult, 0, len(input.Nodes))}
 	for survivorIndex, survivor := range input.Nodes {
@@ -52,13 +57,30 @@ func ConnectionCapacity(input ConnectionInput) (ConnectionResult, error) {
 			if failedIndex == survivorIndex {
 				continue
 			}
+			failed := input.Nodes[failedIndex]
+			if !roleCompatible(survivor.Role, failed.Role) {
+				continue
+			}
 			remainingWeight := 0
 			for index, node := range input.Nodes {
-				if index != failedIndex {
+				if index != failedIndex && roleCompatible(node.Role, failed.Role) {
 					remainingWeight += node.Weight
 				}
 			}
-			projected := input.PoolPeak * float64(survivor.Weight) / float64(remainingWeight)
+			poolPeak := input.PoolPeak
+			if failed.Role != "" && failed.Role != "both" {
+				if measured, ok := input.PoolPeakByRole[failed.Role]; ok {
+					poolPeak = measured
+				} else {
+					poolPeak = 0
+					for _, node := range input.Nodes {
+						if roleCompatible(node.Role, failed.Role) {
+							poolPeak += node.ObservedPeak
+						}
+					}
+				}
+			}
+			projected := poolPeak * float64(survivor.Weight) / float64(remainingWeight)
 			if projected > worst {
 				worst = projected
 			}
@@ -82,6 +104,16 @@ func ConnectionCapacity(input ConnectionInput) (ConnectionResult, error) {
 		})
 	}
 	return result, nil
+}
+
+func roleCompatible(survivorRole, failedRole string) bool {
+	if survivorRole == "" {
+		survivorRole = "both"
+	}
+	if failedRole == "" {
+		failedRole = "both"
+	}
+	return survivorRole == "both" || failedRole == "both" || survivorRole == failedRole
 }
 
 type MemoryBudget struct {

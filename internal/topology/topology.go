@@ -15,6 +15,32 @@ type DiscoveredNode struct {
 	UUID       string `json:"uuid" yaml:"uuid"`
 }
 
+// Candidates maps Galera's wsrep_incoming_addresses to configured node IDs and
+// leaves unknown members as incomplete address-based candidates for the
+// operator to enrich with SSH credentials and roles.
+func Candidates(configured []config.NodeConfig, incoming []string, clusterUUID string) []DiscoveredNode {
+	idsByAddress := make(map[string]string, len(configured))
+	for _, node := range configured {
+		if node.SQL.Address != "" {
+			idsByAddress[node.SQL.Address] = node.ID
+		}
+	}
+	seen := make(map[string]struct{}, len(incoming))
+	result := make([]DiscoveredNode, 0, len(incoming))
+	for _, address := range incoming {
+		if _, duplicate := seen[address]; duplicate {
+			continue
+		}
+		seen[address] = struct{}{}
+		id := idsByAddress[address]
+		if id == "" {
+			id = address
+		}
+		result = append(result, DiscoveredNode{ID: id, SQLAddress: address, UUID: clusterUUID})
+	}
+	return result
+}
+
 type Node struct {
 	config.NodeConfig
 	UUID       string `json:"uuid" yaml:"uuid"`

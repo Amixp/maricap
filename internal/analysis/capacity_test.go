@@ -43,6 +43,23 @@ func TestConnectionCapacityReportsMemoryShortageInsteadOfUnsafeLimit(t *testing.
 	}
 }
 
+func TestConnectionCapacityDoesNotRouteWriteOnlyFailureToReadOnlyNode(t *testing.T) {
+	result, err := analysis.ConnectionCapacity(analysis.ConnectionInput{
+		PoolPeak: 150, Headroom: 0.30,
+		Nodes: []analysis.ConnectionNode{
+			{ID: "read1", Role: "read", Weight: 1, ObservedPeak: 10, MemorySafeCap: 500},
+			{ID: "write1", Role: "write", Weight: 1, ObservedPeak: 10, MemorySafeCap: 500},
+			{ID: "write2", Role: "write", Weight: 1, ObservedPeak: 10, MemorySafeCap: 500},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Nodes[0].ProjectedNMinusOne != 0 {
+		t.Fatalf("read-only node inherited write-only traffic: %+v", result.Nodes[0])
+	}
+}
+
 func TestMemorySafeConnectionCap(t *testing.T) {
 	const gib = uint64(1024 * 1024 * 1024)
 	got := analysis.MemorySafeConnectionCap(analysis.MemoryBudget{

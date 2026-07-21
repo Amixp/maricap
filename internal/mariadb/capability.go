@@ -53,6 +53,8 @@ func DetectCapabilities(rawVersion string, variables map[string]string) (Capabil
 		"innodb_buffer_pool_size": true,
 		"innodb_io_capacity":      true,
 		"innodb_io_capacity_max":  true,
+		"wsrep_applier_threads":   variables["wsrep_applier_threads"] != "",
+		"wsrep_slave_threads":     variables["wsrep_slave_threads"] != "",
 	}
 	return Capabilities{
 		Version:             version,

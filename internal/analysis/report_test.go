@@ -30,7 +30,7 @@ func TestAnalyzeProducesConnectionAndGCacheFindings(t *testing.T) {
 		Headroom: 0.30, ISTWindow: 2 * time.Hour, Backend: "sqlite",
 		Series: map[string][]model.MetricSample{
 			"maricap_mysql_threads_connected":        connections,
-			"maricap_wsrep_replicated_bytes_total":   writeBytes,
+			"maricap_wsrep_received_bytes_total":     writeBytes,
 			"maricap_mysql_variable_max_connections": variableSamples(from, nodes, 200),
 		},
 	}
@@ -49,6 +49,9 @@ func TestAnalyzeProducesConnectionAndGCacheFindings(t *testing.T) {
 			connectionCount++
 			if finding.Recommended.Value != 113 {
 				t.Fatalf("connection finding = %+v", finding)
+			}
+			if finding.ChangeClass != model.ChangeManual || len(finding.SuppressedBy) == 0 || finding.SuppressedBy[0] != "missing_memory_budget" {
+				t.Fatalf("connection auto-apply was not suppressed without memory evidence: %+v", finding)
 			}
 		case "galera.gcache_size":
 			gcacheCount++

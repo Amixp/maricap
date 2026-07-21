@@ -70,23 +70,17 @@ func TestPushUsesPrometheusRemoteWriteContract(t *testing.T) {
 	}
 }
 
-func TestQueryRangeDecodesMatrix(t *testing.T) {
+func TestQueryRangeDecodesRawExportTimestamps(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/v1/query_range" {
+		if r.URL.Path != "/api/v1/export" {
 			t.Errorf("path = %s", r.URL.Path)
 		}
-		if got := r.URL.Query().Get("query"); got != `{__name__="metric",cluster="prod"}` {
-			t.Errorf("query = %s", got)
+		if got := r.URL.Query().Get("match[]"); got != `{__name__="metric",cluster="prod"}` {
+			t.Errorf("match = %s", got)
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"status": "success",
-			"data": map[string]any{
-				"resultType": "matrix",
-				"result": []any{map[string]any{
-					"metric": map[string]string{"__name__": "metric", "cluster": "prod", "node": "db1", "role": "read"},
-					"values": []any{[]any{float64(1_753_060_923), "42.5"}},
-				}},
-			},
+			"metric": map[string]string{"__name__": "metric", "cluster": "prod", "node": "db1", "role": "read"},
+			"values": []float64{42.5}, "timestamps": []int64{1_753_060_923_123},
 		})
 	}))
 	defer server.Close()
@@ -98,7 +92,7 @@ func TestQueryRangeDecodesMatrix(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 1 || got[0].Value != 42.5 || got[0].Node != "db1" || got[0].Labels["role"] != "read" {
+	if len(got) != 1 || got[0].Value != 42.5 || got[0].Node != "db1" || got[0].Labels["role"] != "read" || got[0].Timestamp.UnixMilli() != 1_753_060_923_123 {
 		t.Fatalf("samples = %+v", got)
 	}
 }

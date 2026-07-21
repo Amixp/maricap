@@ -3,11 +3,23 @@ package host_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/amixp/maricap/internal/collector/host"
 )
+
+func TestProcessScopedCommandsCoverMariaDBNamesAndCgroup(t *testing.T) {
+	if !strings.Contains(host.CommandMariaRSS, "mariadbd,mysqld") {
+		t.Fatalf("RSS command does not cover both MariaDB process names: %s", host.CommandMariaRSS)
+	}
+	for _, fragment := range []string{"pgrep", "/proc/\"$pid\"/cgroup", "memory.max"} {
+		if !strings.Contains(host.CommandCgroup, fragment) {
+			t.Fatalf("cgroup command does not contain %q: %s", fragment, host.CommandCgroup)
+		}
+	}
+}
 
 type fakeRunner struct {
 	values map[string]string

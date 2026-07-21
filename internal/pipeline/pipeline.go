@@ -45,21 +45,29 @@ func (p *Pipeline) Ingest(ctx context.Context, samples []model.MetricSample) err
 }
 
 func (p *Pipeline) Flush(ctx context.Context) (int, error) {
-	samples, err := p.store.PendingSamples(ctx, p.batchSize)
-	if err != nil || len(samples) == 0 {
-		return 0, err
+	const maxReplayBatches = 10
+	total := 0
+	for batch := 0; batch < maxReplayBatches; batch++ {
+		samples, err := p.store.PendingSamples(ctx, p.batchSize)
+		if err != nil || len(samples) == 0 {
+			return total, err
+		}
+		if err := p.remote.Push(ctx, samples); err != nil {
+			return total, err
+		}
+		ids := make([]int64, len(samples))
+		for i := range samples {
+			ids[i] = samples[i].ID
+		}
+		if err := p.store.AckSamples(ctx, ids); err != nil {
+			return total, err
+		}
+		total += len(samples)
+		if len(samples) < p.batchSize {
+			return total, nil
+		}
 	}
-	if err := p.remote.Push(ctx, samples); err != nil {
-		return 0, err
-	}
-	ids := make([]int64, len(samples))
-	for i := range samples {
-		ids[i] = samples[i].ID
-	}
-	if err := p.store.AckSamples(ctx, ids); err != nil {
-		return 0, err
-	}
-	return len(samples), nil
+	return total, nil
 }
 
 func (p *Pipeline) LastRemoteError() error {

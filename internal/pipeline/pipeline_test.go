@@ -68,3 +68,16 @@ func TestFlushAcknowledgesOnlySuccessfulBatch(t *testing.T) {
 		t.Fatalf("count=%d store=%+v", count, store)
 	}
 }
+
+func TestFlushDrainsMoreThanOnePendingBatch(t *testing.T) {
+	store := &memoryStore{samples: []model.MetricSample{{ID: 1}, {ID: 2}, {ID: 3}, {ID: 4}, {ID: 5}}}
+	p := pipeline.New(store, writer{}, 2)
+
+	count, err := p.Flush(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if count != 5 || len(store.samples) != 0 || len(store.acked) != 5 {
+		t.Fatalf("count=%d store=%+v", count, store)
+	}
+}

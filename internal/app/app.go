@@ -3,9 +3,11 @@ package app
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"sort"
 	"time"
 
 	"github.com/amixp/maricap/internal/collector/host"
@@ -24,10 +26,14 @@ type Runtime struct {
 	Store      *storepkg.Store
 	Controller *controller.Controller
 	Pipeline   *pipeline.Pipeline
-	VM         *vm.Client
+	VM         rangeClient
 	now        func() time.Time
 	digests    []digestBinding
 	closers    []func() error
+}
+
+type rangeClient interface {
+	QueryRange(context.Context, string, string, time.Time, time.Time, time.Duration) ([]model.MetricSample, error)
 }
 
 type digestSource interface {
@@ -176,18 +182,69 @@ func (r *Runtime) prune(ctx context.Context) {
 	}
 }
 
-func (r *Runtime) Status() controller.Status { return r.Controller.Status() }
+func (r *Runtime) Status() controller.Status {
+	status := r.Controller.Status()
+	if err := r.Pipeline.LastRemoteError(); err != nil {
+		status.Healthy = false
+		status.RemoteWriteError = err.Error()
+	}
+	return status
+}
 
 func (r *Runtime) QueryRange(ctx context.Context, cluster, name string, from, to time.Time, step time.Duration) ([]model.MetricSample, string, error) {
-	samples, err := r.VM.QueryRange(ctx, cluster, name, from, to, step)
-	if err == nil {
-		return samples, "victoriametrics", nil
+	remote, remoteErr := r.VM.QueryRange(ctx, cluster, name, from, to, step)
+	local, localErr := r.Store.QuerySamples(ctx, cluster, name, from, to)
+	if remoteErr != nil {
+		if localErr != nil {
+			return nil, "", fmt.Errorf("VictoriaMetrics: %v; SQLite fallback: %w", remoteErr, localErr)
+		}
+		return local, "sqlite", nil
 	}
-	fallback, fallbackErr := r.Store.QuerySamples(ctx, cluster, name, from, to)
-	if fallbackErr != nil {
-		return nil, "", fmt.Errorf("VictoriaMetrics: %v; SQLite fallback: %w", err, fallbackErr)
+	if localErr != nil || len(local) == 0 {
+		return remote, "victoriametrics", nil
 	}
-	return fallback, "sqlite", nil
+	if len(remote) == 0 {
+		return local, "sqlite", nil
+	}
+	merged := mergeSamples(local, remote)
+	if len(merged) == len(remote) {
+		return remote, "victoriametrics", nil
+	}
+	return merged, "mixed", nil
+}
+
+func mergeSamples(local, remote []model.MetricSample) []model.MetricSample {
+	merged := make(map[string]model.MetricSample, len(local)+len(remote))
+	for _, sample := range local {
+		merged[sampleIdentity(sample)] = sample
+	}
+	// Prefer VictoriaMetrics for duplicate points because it is the long-term
+	// source and may contain a later replay of the same timestamp.
+	for _, sample := range remote {
+		merged[sampleIdentity(sample)] = sample
+	}
+	result := make([]model.MetricSample, 0, len(merged))
+	for _, sample := range merged {
+		result = append(result, sample)
+	}
+	sort.Slice(result, func(i, j int) bool {
+		if result[i].Timestamp.Equal(result[j].Timestamp) {
+			if result[i].Node == result[j].Node {
+				return sampleIdentity(result[i]) < sampleIdentity(result[j])
+			}
+			return result[i].Node < result[j].Node
+		}
+		return result[i].Timestamp.Before(result[j].Timestamp)
+	})
+	return result
+}
+
+func sampleIdentity(sample model.MetricSample) string {
+	labels := []byte("{}")
+	if len(sample.Labels) > 0 {
+		labels, _ = json.Marshal(sample.Labels)
+	}
+	return fmt.Sprintf("%d\x00%s\x00%s", sample.Timestamp.UTC().UnixMilli(), sample.Node, labels)
 }
 
 func (r *Runtime) Close() error {

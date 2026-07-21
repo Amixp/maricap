@@ -43,7 +43,7 @@ var metricNames = []string{
 	"maricap_mysql_innodb_buffer_pool_wait_free_total",
 	"maricap_mysql_innodb_os_log_written_bytes_total",
 	"maricap_mysql_innodb_log_waits_total",
-	"maricap_wsrep_replicated_bytes_total",
+	"maricap_wsrep_received_bytes_total",
 	"maricap_wsrep_flow_control_paused_ratio",
 	"maricap_wsrep_local_recv_queue_avg",
 	"maricap_wsrep_local_send_queue_avg",
@@ -68,6 +68,7 @@ var metricNames = []string{
 	"maricap_mysql_variable_thread_stack_bytes",
 	"maricap_mysql_variable_thread_cache_size",
 	"maricap_mysql_variable_table_open_cache",
+	"maricap_mysql_variable_open_files_limit",
 	"maricap_mysql_variable_innodb_io_capacity",
 	"maricap_mysql_variable_innodb_io_capacity_max",
 	"maricap_mysql_variable_innodb_log_file_size_bytes",
@@ -141,7 +142,7 @@ func RenderText(writer io.Writer, value model.Report) error {
 			scope += "/" + finding.Scope.Node
 		}
 		if _, err := fmt.Fprintf(writer,
-			"[%s] %s (%s, confidence=%s)\n  Сейчас: %.4g %s; рекомендация: %.4g %s\n  %s\n  Формула: %s\n\n",
+			"[%s] %s (%s, уверенность=%s)\n  Сейчас: %.4g %s; рекомендация: %.4g %s\n  %s\n  Формула: %s\n\n",
 			strings.ToUpper(string(finding.Severity)), finding.RuleID, scope, finding.Confidence,
 			finding.Observed.Value, finding.Observed.Unit, finding.Recommended.Value, finding.Recommended.Unit,
 			finding.Reason, finding.Formula,
@@ -150,7 +151,7 @@ func RenderText(writer io.Writer, value model.Report) error {
 		}
 	}
 	if len(value.QueryDigests) > 0 {
-		if _, err := fmt.Fprintln(writer, "Top query digests:"); err != nil {
+		if _, err := fmt.Fprintln(writer, "Тяжёлые query digests:"); err != nil {
 			return err
 		}
 		items := append([]model.DigestAggregate(nil), value.QueryDigests...)

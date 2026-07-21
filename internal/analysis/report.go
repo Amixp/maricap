@@ -65,7 +65,7 @@ func Analyze(dataset Dataset) (model.Report, error) {
 	return report, nil
 }
 
-func analyzeConnections(dataset Dataset, evidence model.EvidenceWindow) ([]model.Finding, error) {
+func analyzeConnections(dataset Dataset, _ model.EvidenceWindow) ([]model.Finding, error) {
 	samples := dataset.Series["maricap_mysql_threads_connected"]
 	if len(samples) == 0 || len(dataset.Cluster.Nodes) < 2 {
 		return nil, nil
@@ -74,18 +74,35 @@ func analyzeConnections(dataset Dataset, evidence model.EvidenceWindow) ([]model
 	nodes := make([]ConnectionNode, 0, len(dataset.Cluster.Nodes))
 	for _, node := range dataset.Cluster.Nodes {
 		nodes = append(nodes, ConnectionNode{
-			ID: node.ID, Weight: node.Weight, ObservedPeak: peakForNode(samples, node.ID),
+			ID: node.ID, Role: node.Role, Weight: node.Weight, ObservedPeak: peakForNode(samples, node.ID),
 			MemorySafeCap: memorySafeCapFor(dataset, node.ID),
 		})
 	}
-	capacity, err := ConnectionCapacity(ConnectionInput{PoolPeak: poolPeak, Headroom: dataset.Headroom, Nodes: nodes})
+	capacity, err := ConnectionCapacity(ConnectionInput{
+		PoolPeak: poolPeak, PoolPeakByRole: connectionPoolPeaksByRole(dataset, samples),
+		Headroom: dataset.Headroom, Nodes: nodes,
+	})
 	if err != nil {
 		return nil, err
 	}
 	current := dataset.Series["maricap_mysql_variable_max_connections"]
-	confidence := Confidence(dataset.To.Sub(dataset.From), evidence.Completeness)
 	findings := make([]model.Finding, 0, len(capacity.Nodes)*2)
 	for _, result := range capacity.Nodes {
+		ruleEvidence := evidenceForNode(dataset, result.ID,
+			"maricap_mysql_threads_connected",
+			"maricap_host_memory_total_bytes",
+			"maricap_host_memory_available_bytes",
+			"maricap_host_cgroup_memory_limit_bytes",
+			"maricap_host_mariadb_rss_bytes",
+			"maricap_mysql_variable_thread_stack_bytes",
+			"maricap_mysql_variable_net_buffer_length_bytes",
+			"maricap_mysql_variable_sort_buffer_size_bytes",
+			"maricap_mysql_variable_join_buffer_size_bytes",
+			"maricap_mysql_variable_read_buffer_size_bytes",
+			"maricap_mysql_variable_read_rnd_buffer_size_bytes",
+			"maricap_mysql_variable_tmp_table_size_bytes",
+			"maricap_mysql_variable_max_heap_table_size_bytes",
+		)
 		currentLimit := latestForNode(current, result.ID)
 		severity := model.SeverityInfo
 		reason := "Текущий лимит покрывает расчётный N-1 спрос"
@@ -98,14 +115,19 @@ func analyzeConnections(dataset Dataset, evidence model.EvidenceWindow) ([]model
 			reason = "Требуемый лимит соединений превышает безопасную ёмкость памяти; нужен pool или дополнительная RAM"
 		}
 		finding := model.Finding{
-			RuleID: "connections.max", Severity: severity, Confidence: confidence,
+			RuleID: "connections.max", Severity: severity,
+			Confidence:  Confidence(dataset.To.Sub(dataset.From), ruleEvidence.Completeness),
 			Scope:       model.Scope{Cluster: dataset.Cluster.ID, Node: result.ID},
 			Observed:    model.Value{Value: result.ObservedPeak, Unit: "connections"},
 			Recommended: model.Value{Value: float64(result.RecommendedLimit), Unit: "connections"},
 			Formula:     fmt.Sprintf("ceil(max(%.2f, %.2f) / %.2f) + max(5, 2%%)", result.ObservedPeak, result.ProjectedNMinusOne, 1-dataset.Headroom),
-			Reason:      reason, ChangeClass: model.ChangeDynamic, Evidence: evidence,
+			Reason:      reason, ChangeClass: model.ChangeDynamic, Evidence: ruleEvidence,
 		}
-		if result.NeedsMoreMemory {
+		if result.MemorySafeCap == 0 {
+			finding.ChangeClass = model.ChangeManual
+			finding.SuppressedBy = []string{"missing_memory_budget"}
+			finding.Reason += "; auto-apply отключён без полной модели RAM/RSS/session buffers"
+		} else if result.NeedsMoreMemory {
 			finding.SuppressedBy = []string{"memory_safe_cap"}
 		}
 		findings = append(findings, finding)
@@ -113,26 +135,73 @@ func analyzeConnections(dataset Dataset, evidence model.EvidenceWindow) ([]model
 	return findings, nil
 }
 
-func analyzeGCache(dataset Dataset, evidence model.EvidenceWindow) (model.Finding, bool) {
+func connectionPoolPeaksByRole(dataset Dataset, samples []model.MetricSample) map[string]float64 {
+	rolesByNode := make(map[string]string, len(dataset.Cluster.Nodes))
+	for _, node := range dataset.Cluster.Nodes {
+		rolesByNode[node.ID] = node.Role
+	}
+	result := make(map[string]float64, 2)
+	for _, role := range []string{"read", "write"} {
+		eligible := make([]model.MetricSample, 0, len(samples))
+		for _, sample := range samples {
+			if roleCompatible(rolesByNode[sample.Node], role) {
+				eligible = append(eligible, sample)
+			}
+		}
+		result[role] = alignedSumPeak(eligible, dataset.From, dataset.Interval)
+	}
+	return result
+}
+
+func analyzeGCache(dataset Dataset, _ model.EvidenceWindow) (model.Finding, bool) {
 	var rates []float64
 	for _, node := range dataset.Cluster.Nodes {
-		rates = append(rates, CounterRates(samplesForNode(dataset.Series["maricap_wsrep_replicated_bytes_total"], node.ID), dataset.Interval)...)
+		rates = append(rates, CounterRates(samplesForNode(dataset.Series["maricap_wsrep_received_bytes_total"], node.ID), dataset.Interval)...)
 	}
 	if len(rates) == 0 {
 		return model.Finding{}, false
 	}
 	p95 := Quantile(rates, 0.95)
 	size := GCacheSize(rates, dataset.ISTWindow, dataset.Headroom)
+	ruleEvidence := evidenceForCluster(dataset, "maricap_wsrep_received_bytes_total")
 	return model.Finding{
 		RuleID: "galera.gcache_size", Severity: model.SeverityInfo,
-		Confidence:  Confidence(dataset.To.Sub(dataset.From), evidence.Completeness),
+		Confidence:  Confidence(dataset.To.Sub(dataset.From), ruleEvidence.Completeness),
 		Scope:       model.Scope{Cluster: dataset.Cluster.ID},
 		Observed:    model.Value{Value: p95, Unit: "bytes_per_second"},
 		Recommended: model.Value{Value: float64(size), Unit: "bytes"},
 		Formula:     fmt.Sprintf("p95(write_set_bytes_per_second) * %s * %.2f", dataset.ISTWindow, 1+dataset.Headroom),
 		Reason:      "Размер покрывает согласованное IST-окно и снижает вероятность SST",
-		ChangeClass: model.ChangeRestartNeeded, RequiresRestart: true, Evidence: evidence,
+		ChangeClass: model.ChangeRestartNeeded, RequiresRestart: true, Evidence: ruleEvidence,
 	}, true
+}
+
+func evidenceForNode(dataset Dataset, node string, metricNames ...string) model.EvidenceWindow {
+	completeness := 1.0
+	if len(metricNames) == 0 {
+		completeness = 0
+	}
+	for _, name := range metricNames {
+		value := Completeness(samplesForNode(dataset.Series[name], node), dataset.From, dataset.To, dataset.Interval)
+		if value < completeness {
+			completeness = value
+		}
+	}
+	return model.EvidenceWindow{From: dataset.From, To: dataset.To, Completeness: completeness}
+}
+
+func evidenceForCluster(dataset Dataset, metricNames ...string) model.EvidenceWindow {
+	completeness := 1.0
+	if len(dataset.Cluster.Nodes) == 0 || len(metricNames) == 0 {
+		completeness = 0
+	}
+	for _, node := range dataset.Cluster.Nodes {
+		value := evidenceForNode(dataset, node.ID, metricNames...).Completeness
+		if value < completeness {
+			completeness = value
+		}
+	}
+	return model.EvidenceWindow{From: dataset.From, To: dataset.To, Completeness: completeness}
 }
 
 func alignedSumPeak(samples []model.MetricSample, from time.Time, interval time.Duration) float64 {
@@ -183,6 +252,9 @@ func valuesForNode(samples []model.MetricSample, node string) []float64 {
 
 func memorySafeCapFor(dataset Dataset, node string) int {
 	ram := latestForNode(dataset.Series["maricap_host_memory_total_bytes"], node)
+	if len(samplesForNode(dataset.Series["maricap_host_cgroup_memory_limit_bytes"], node)) == 0 {
+		return 0
+	}
 	cgroup := latestForNode(dataset.Series["maricap_host_cgroup_memory_limit_bytes"], node)
 	if cgroup > 0 && (ram == 0 || cgroup < ram) {
 		ram = cgroup
@@ -191,8 +263,14 @@ func memorySafeCapFor(dataset Dataset, node string) int {
 		return 0
 	}
 	rssValues := valuesForNode(dataset.Series["maricap_host_mariadb_rss_bytes"], node)
+	if len(rssValues) == 0 {
+		return 0
+	}
 	baseRSS := Quantile(rssValues, 0.10)
 	usedValues := valuesForNode(dataset.Series["maricap_host_memory_available_bytes"], node)
+	if len(usedValues) == 0 {
+		return 0
+	}
 	var other []float64
 	for index, available := range usedValues {
 		rss := baseRSS
@@ -211,12 +289,18 @@ func memorySafeCapFor(dataset Dataset, node string) int {
 	}
 	perConnection := 0.0
 	for _, name := range perConnectionNames {
-		perConnection += latestForNode(dataset.Series[name], node)
+		value := latestForNode(dataset.Series[name], node)
+		if value <= 0 {
+			return 0
+		}
+		perConnection += value
 	}
-	tmp := math.Min(
-		latestForNode(dataset.Series["maricap_mysql_variable_tmp_table_size_bytes"], node),
-		latestForNode(dataset.Series["maricap_mysql_variable_max_heap_table_size_bytes"], node),
-	)
+	tmpTable := latestForNode(dataset.Series["maricap_mysql_variable_tmp_table_size_bytes"], node)
+	maxHeap := latestForNode(dataset.Series["maricap_mysql_variable_max_heap_table_size_bytes"], node)
+	if tmpTable <= 0 || maxHeap <= 0 {
+		return 0
+	}
+	tmp := math.Min(tmpTable, maxHeap)
 	perConnection += tmp
 	if perConnection <= 0 {
 		return 0

@@ -78,6 +78,7 @@ var allowedVariables = map[string]variablePolicy{
 	"innodb_io_capacity":      {dynamic: true, persist: true},
 	"innodb_io_capacity_max":  {dynamic: true, persist: true},
 	"wsrep_applier_threads":   {dynamic: true, persist: true},
+	"wsrep_slave_threads":     {dynamic: true, persist: true},
 }
 
 func IsAutoApplyAllowed(variable string) bool {
@@ -94,6 +95,11 @@ func BuildPlan(input BuildInput) (Plan, error) {
 	}
 	findingsByNode := make(map[string][]model.Finding)
 	for _, finding := range input.Findings {
+		if finding.ChangeClass == model.ChangeDynamic {
+			if !hasEvidence(finding.Evidence) || finding.Evidence.To.Sub(finding.Evidence.From) < 24*time.Hour || finding.Evidence.Completeness < 0.80 {
+				continue
+			}
+		}
 		findingsByNode[finding.Scope.Node] = append(findingsByNode[finding.Scope.Node], finding)
 	}
 	plan := Plan{
@@ -117,8 +123,16 @@ func BuildPlan(input BuildInput) (Plan, error) {
 	return plan, nil
 }
 
+func hasEvidence(evidence model.EvidenceWindow) bool {
+	return !evidence.From.IsZero() || !evidence.To.IsZero() || evidence.Completeness != 0
+}
+
 func changesForFinding(finding model.Finding, current map[string]string) []Change {
 	value := strconv.FormatInt(int64(math.Ceil(finding.Recommended.Value)), 10)
+	manualRule := finding.RuleID == "galera.gcache_size" || finding.RuleID == "innodb.redo_log_size"
+	if !manualRule && (finding.ChangeClass != model.ChangeDynamic || finding.RequiresRestart || len(finding.SuppressedBy) > 0) {
+		return nil
+	}
 	var variables []string
 	switch finding.RuleID {
 	case "connections.max":
@@ -128,7 +142,13 @@ func changesForFinding(finding model.Finding, current map[string]string) []Chang
 	case "session.tmp_table_size":
 		variables = []string{"max_heap_table_size", "tmp_table_size"}
 	case "galera.applier_threads":
-		variables = []string{"wsrep_applier_threads"}
+		variable := "wsrep_applier_threads"
+		if _, modern := current[variable]; !modern {
+			if _, legacy := current["wsrep_slave_threads"]; legacy {
+				variable = "wsrep_slave_threads"
+			}
+		}
+		variables = []string{variable}
 	case "cache.thread_cache_size":
 		variables = []string{"thread_cache_size"}
 	case "cache.table_open_cache":
@@ -175,14 +195,69 @@ func (p Plan) Verify() error {
 	if p.PlanID == "" || p.computeID() != p.PlanID {
 		return fmt.Errorf("plan ID mismatch: plan is stale or tampered")
 	}
+	if p.ClusterID == "" || p.CreatedAt.IsZero() || p.Evidence.To.Sub(p.Evidence.From) < 24*time.Hour || p.Evidence.Completeness < 0.80 {
+		return fmt.Errorf("plan preconditions are incomplete")
+	}
+	nodeIDs := make(map[string]struct{}, len(p.Nodes))
 	for _, node := range p.Nodes {
+		if node.ID == "" {
+			return fmt.Errorf("plan node ID is required")
+		}
+		if _, duplicate := nodeIDs[node.ID]; duplicate {
+			return fmt.Errorf("duplicate plan node %s", node.ID)
+		}
+		nodeIDs[node.ID] = struct{}{}
+		variables := make(map[string]struct{}, len(node.Changes))
 		for _, item := range node.Changes {
-			if item.AutoApply && !IsAutoApplyAllowed(item.Variable) {
-				return fmt.Errorf("variable %s is not in auto-apply allowlist", item.Variable)
+			if _, duplicate := variables[item.Variable]; duplicate {
+				return fmt.Errorf("duplicate change %s on node %s", item.Variable, node.ID)
+			}
+			variables[item.Variable] = struct{}{}
+			if item.AutoApply {
+				policy, allowed := allowedVariables[item.Variable]
+				if !allowed {
+					return fmt.Errorf("variable %s is not in auto-apply allowlist", item.Variable)
+				}
+				if !ruleAllowsVariable(item.RuleID, item.Variable) {
+					return fmt.Errorf("rule %s cannot change variable %s", item.RuleID, item.Variable)
+				}
+				if item.Dynamic != policy.dynamic || item.Persist != policy.persist || item.RequiresRestart || !numericValue.MatchString(item.After) {
+					return fmt.Errorf("change %s does not match auto-apply policy", item.Variable)
+				}
+				if item.Before == "" || !numericValue.MatchString(item.Before) || node.Before[item.Variable] != item.Before {
+					return fmt.Errorf("change %s has invalid before value", item.Variable)
+				}
+				if err := validatePath(node.ManagedConfigPath); err != nil {
+					return err
+				}
+				continue
+			}
+			manualAllowed := item.Variable == "gcache.size" || item.Variable == "innodb_log_file_size"
+			if !manualAllowed || item.Dynamic || item.Persist || !item.RequiresRestart || !numericValue.MatchString(item.After) {
+				return fmt.Errorf("invalid manual change %s", item.Variable)
 			}
 		}
 	}
 	return nil
+}
+
+func ruleAllowsVariable(ruleID, variable string) bool {
+	allowed := map[string][]string{
+		"connections.max":         {"max_connections"},
+		"innodb.buffer_pool_size": {"innodb_buffer_pool_size"},
+		"session.tmp_table_size":  {"max_heap_table_size", "tmp_table_size"},
+		"galera.applier_threads":  {"wsrep_applier_threads", "wsrep_slave_threads"},
+		"cache.thread_cache_size": {"thread_cache_size"},
+		"cache.table_open_cache":  {"table_open_cache"},
+		"innodb.io_capacity":      {"innodb_io_capacity"},
+		"innodb.io_capacity_max":  {"innodb_io_capacity_max"},
+	}
+	for _, candidate := range allowed[ruleID] {
+		if candidate == variable {
+			return true
+		}
+	}
+	return false
 }
 
 func (p Plan) computeID() string {

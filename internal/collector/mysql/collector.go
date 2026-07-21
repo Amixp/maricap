@@ -111,7 +111,7 @@ type Digest struct {
 	NoIndexUsed    uint64 `json:"no_index_used"`
 }
 
-const digestQuery = `SELECT DIGEST, DIGEST_TEXT, COUNT_STAR, SUM_TIMER_WAIT, SUM_LOCK_TIME,
+const digestQuery = `SELECT DIGEST, COALESCE(DIGEST_TEXT, ''), COUNT_STAR, SUM_TIMER_WAIT, SUM_LOCK_TIME,
        SUM_ROWS_EXAMINED, SUM_CREATED_TMP_DISK_TABLES, SUM_NO_INDEX_USED
 FROM performance_schema.events_statements_summary_by_digest
 WHERE DIGEST IS NOT NULL

@@ -26,17 +26,17 @@ func newDiscoverCommand(configPath *string) *cobra.Command {
 		Use:   "discover",
 		Short: commandDescription("discover"),
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			cfg, cluster, err := loadCluster(*configPath, clusterID)
+			_, cluster, err := loadCluster(*configPath, clusterID)
 			if err != nil {
 				return err
 			}
-			_ = cfg
 			nodes := cluster.Nodes
 			if len(nodes) == 0 {
 				nodes = cluster.Seeds
 			}
 			views := make([]topology.NodeView, 0, len(nodes))
-			discovered := make([]topology.DiscoveredNode, 0, len(nodes))
+			discoveredByAddress := make(map[string]topology.DiscoveredNode, len(nodes))
+			configured := append(append([]config.NodeConfig(nil), cluster.Nodes...), cluster.Seeds...)
 			for _, node := range nodes {
 				database, err := app.OpenDatabase(node.SQL)
 				if err != nil {
@@ -48,7 +48,18 @@ func newDiscoverCommand(configPath *string) *cobra.Command {
 					return WithExitCode(ExitConnectivity, fmt.Errorf("node %s discovery: %w", node.ID, collectErr))
 				}
 				views = append(views, snapshot.Topology)
-				discovered = append(discovered, topology.DiscoveredNode{ID: node.ID, SQLAddress: node.SQL.Address, UUID: snapshot.Topology.ClusterUUID})
+				for _, candidate := range topology.Candidates(configured, snapshot.IncomingAddresses, snapshot.Topology.ClusterUUID) {
+					discoveredByAddress[candidate.SQLAddress] = candidate
+				}
+				if _, exists := discoveredByAddress[node.SQL.Address]; !exists {
+					discoveredByAddress[node.SQL.Address] = topology.DiscoveredNode{
+						ID: node.ID, SQLAddress: node.SQL.Address, UUID: snapshot.Topology.ClusterUUID,
+					}
+				}
+			}
+			discovered := make([]topology.DiscoveredNode, 0, len(discoveredByAddress))
+			for _, candidate := range discoveredByAddress {
+				discovered = append(discovered, candidate)
 			}
 			return writeJSON(cmd, struct {
 				Cluster  topology.Cluster      `json:"cluster"`
@@ -225,16 +236,14 @@ func newApplyCommand(configPath *string) *cobra.Command {
 				return WithExitCode(ExitConnectivity, err)
 			}
 			defer closeTargets()
-			result, applyErr := change.Apply(cmd.Context(), plan, confirmation, targets)
 			if journalPath == "" {
 				journalPath = planPath + ".journal.json"
 			}
-			journalErr := change.SaveJournal(journalPath, change.Journal{
-				SchemaVersion: 1, RecordedAt: time.Now().UTC(), Plan: plan, Result: result,
+			result, applyErr := change.ApplyWithRecorder(cmd.Context(), plan, confirmation, targets, func(state change.ApplyResult) error {
+				return change.SaveJournal(journalPath, change.Journal{
+					SchemaVersion: 1, RecordedAt: time.Now().UTC(), Plan: plan, Result: state,
+				})
 			})
-			if journalErr != nil {
-				return WithExitCode(ExitApply, journalErr)
-			}
 			if err := writeJSON(cmd, result); err != nil {
 				return err
 			}
@@ -276,7 +285,10 @@ func newRollbackCommand(configPath *string) *cobra.Command {
 				return WithExitCode(ExitConnectivity, err)
 			}
 			defer closeTargets()
-			result, rollbackErr := change.Rollback(cmd.Context(), journal.Plan, journal.Result, confirmation, targets)
+			result, rollbackErr := change.RollbackWithRecorder(cmd.Context(), journal.Plan, journal.Result, confirmation, targets, func(state change.ApplyResult) error {
+				journal.RecordedAt, journal.Result = time.Now().UTC(), state
+				return change.SaveJournal(journalPath, journal)
+			})
 			journal.RecordedAt, journal.Result = time.Now().UTC(), result
 			if err := change.SaveJournal(journalPath, journal); err != nil {
 				return WithExitCode(ExitApply, err)
@@ -420,7 +432,7 @@ func openApplyTargets(cluster config.ClusterConfig, clusterUUID string) ([]chang
 			return nil, func() {}, fmt.Errorf("node %s apply SSH: %w", node.ID, err)
 		}
 		closers = append(closers, runner.Close)
-		target, err := change.NewRemoteTarget(node.ID, clusterUUID, database, runner)
+		target, err := change.NewRemoteTarget(node.ID, clusterUUID, database, runner, len(cluster.Nodes))
 		if err != nil {
 			closeAll()
 			return nil, func() {}, err

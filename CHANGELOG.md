@@ -26,8 +26,9 @@
 - Публичный Go module исправлен на `github.com/amixp/maricap`.
 - SQLite WAL-хранилище с идемпотентной raw-историей, retention, digest-агрегатами
   и атомарной очередью доставки.
-- Prometheus remote-write и MetricsQL-клиент VictoriaMetrics с Snappy/protobuf,
-  bounded labels и SQLite fallback при недоступности внешнего хранилища.
+- Prometheus remote-write и raw-export клиент VictoriaMetrics с Snappy/protobuf,
+  bounded labels, исходными timestamps и SQLite fallback при недоступности
+  внешнего хранилища.
 - Параллельный controller, сохраняющий данные здоровых источников при частичном
   отказе узла, и production runtime для SQL/SSH/storage wiring.
 - Анализатор completeness/confidence, counter reset, weighted N-1 соединений,
@@ -53,3 +54,29 @@
 - Rule pack дополнен рекомендациями для thread/table caches,
   `innodb_io_capacity(_max)` и размера redo log; managed cnf сохраняет прежние
   allowlisted значения и не записывается для manual-only plan.
+- Auto-apply закрыт при отсутствии rule-specific evidence RAM, CPU или
+  `open_files_limit`; session buffers и caches ограничиваются измеренным
+  запасом, а рекомендации CPU/RAM/disk/network учитывают N-1.
+- Apply journal фиксирует намерение и текущий узел до мутации, preflight сверяет
+  effective values, Primary/Synced membership и размер кластера, а rollback
+  возвращает только реально изменённые переменные; apply отклоняет планы старше
+  24 часов и семантически несовместимые пары rule/variable.
+- Managed cnf устанавливается через validated staged file, fsync и atomic
+  rename; SQLite state закрыт правами `0700/0600`, YAML отклоняет неизвестные
+  поля и некорректные durations.
+- Частичная история VictoriaMetrics объединяется с SQLite, remote-write replay
+  выгружает несколько bounded batch, а `status` публикует последнюю ошибку
+  внешней записи.
+- SQLite и Prometheus remote-write нормализуют timestamps до миллисекунд, чтобы
+  fallback merge не дублировал одинаковые gauges; чтение VictoriaMetrics
+  использует raw export вместо вычислительной сетки `query_range`, disk/network
+  rates сначала суммируются по устройствам, а N-1 перераспределение учитывает
+  отдельные read/write pools и роли узлов.
+- Ручной rollback проверяет topology, post-apply values и managed fingerprint
+  до мутации, журналирует прогресс по узлам и сохраняет fsync-нутые backup-файлы
+  для безопасного повторного запуска после сбоя.
+- RAM/cgroup evidence читается для процесса `mariadbd`/`mysqld`, а не для SSH
+  shell; nested unknown YAML policy fields теперь также отклоняются.
+- Для MariaDB 10.6 выбирается legacy `wsrep_slave_threads`; размер gcache
+  рассчитывается по входящему потоку write-set, а digest-агрегаты используют
+  reset-aware hourly deltas.

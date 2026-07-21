@@ -2,6 +2,7 @@ package sqlite_test
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -18,6 +19,37 @@ func openStore(t *testing.T) *storepkg.Store {
 	}
 	t.Cleanup(func() { _ = store.Close() })
 	return store
+}
+
+func TestOpenEnforcesPrivateDirectoryAndDatabaseMode(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "private")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "maricap.db")
+	store, err := storepkg.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	info, err := os.Stat(path)
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("database mode=%v err=%v", info, err)
+	}
+
+	publicDir := filepath.Join(t.TempDir(), "public")
+	if err := os.Mkdir(publicDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	publicStore, err := storepkg.Open(filepath.Join(publicDir, "fixed.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer publicStore.Close()
+	info, err = os.Stat(publicDir)
+	if err != nil || info.Mode().Perm() != 0o700 {
+		t.Fatalf("SQLite directory was not secured: mode=%v err=%v", info, err)
+	}
 }
 
 func TestAppendIsIdempotentAndQueuesSamplesAtomically(t *testing.T) {
@@ -129,5 +161,26 @@ func TestPruneDigestsDeletesExpiredHours(t *testing.T) {
 	got, err := store.QueryDigests(ctx, "prod", now.Add(-100*24*time.Hour), now, 10)
 	if err != nil || len(got) != 1 {
 		t.Fatalf("digests=%+v err=%v", got, err)
+	}
+}
+
+func TestQueryDigestsReturnsPeriodDeltaInsteadOfRepeatedCumulativeCounters(t *testing.T) {
+	store := openStore(t)
+	ctx := context.Background()
+	from := time.Date(2026, 7, 21, 1, 0, 0, 0, time.UTC)
+	for index, count := range []uint64{100, 130, 160} {
+		if err := store.UpsertDigest(ctx, model.DigestAggregate{
+			Hour: from.Add(time.Duration(index) * time.Hour), Cluster: "prod", Node: "db1",
+			Digest: "abc", DigestText: "SELECT ?", Count: count, TimerWait: count * 10,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := store.QueryDigests(ctx, "prod", from, from.Add(2*time.Hour), 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Count != 60 || got[0].TimerWait != 600 {
+		t.Fatalf("period digest=%+v", got)
 	}
 }

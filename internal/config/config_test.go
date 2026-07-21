@@ -110,7 +110,7 @@ func TestRedactedRemovesEveryCredential(t *testing.T) {
 	}
 
 	redacted := cfg.Redacted()
-	dump := redacted.String()
+	dump := redacted.String() + cfg.String()
 	for _, secret := range []string{"vm-secret", "sql-secret", "ssh-secret"} {
 		if strings.Contains(dump, secret) {
 			t.Fatalf("redacted config contains %q: %s", secret, dump)
@@ -118,6 +118,19 @@ func TestRedactedRemovesEveryCredential(t *testing.T) {
 	}
 	if strings.Count(dump, "[REDACTED]") < 3 {
 		t.Fatalf("redacted config does not mark secrets: %s", dump)
+	}
+}
+
+func TestLoadRejectsUnknownYAMLFields(t *testing.T) {
+	body := strings.Replace(validConfig, "schema_version: 1", "schema_version: 1\nunknown_option: true", 1)
+	_, err := config.Load(writeConfig(t, 0o600, body))
+	if err == nil || !strings.Contains(err.Error(), "unknown_option") {
+		t.Fatalf("Load() error=%v, want unknown field", err)
+	}
+	body = strings.Replace(validConfig, "  headroom: 0.30", "  headroom: 0.30\n  unknown_policy_option: true", 1)
+	_, err = config.Load(writeConfig(t, 0o600, body))
+	if err == nil || !strings.Contains(err.Error(), "unknown_policy_option") {
+		t.Fatalf("Load() nested error=%v, want unknown policy field", err)
 	}
 }
 
@@ -140,5 +153,21 @@ func TestApplyRequiresSeparateCredentialsAndManagedPath(t *testing.T) {
 	path = writeConfig(t, 0o600, body)
 	if _, err := config.Load(path); err != nil {
 		t.Fatalf("Load() with separate apply credentials: %v", err)
+	}
+}
+
+func TestLoadRejectsNonPositiveIntervals(t *testing.T) {
+	body := strings.Replace(validConfig, "  headroom: 0.30", "  sample_interval: 0s\n  headroom: 0.30", 1)
+	_, err := config.Load(writeConfig(t, 0o600, body))
+	if err == nil || !strings.Contains(err.Error(), "sample_interval") {
+		t.Fatalf("Load() error=%v, want interval validation", err)
+	}
+}
+
+func TestLoadRejectsNodeWithoutSSHAuthentication(t *testing.T) {
+	body := strings.Replace(validConfig, "          password: ssh-secret\n          known_hosts_path:", "          known_hosts_path:", 2)
+	_, err := config.Load(writeConfig(t, 0o600, body))
+	if err == nil || !strings.Contains(err.Error(), "SSH authentication") {
+		t.Fatalf("Load() error=%v, want SSH auth validation", err)
 	}
 }

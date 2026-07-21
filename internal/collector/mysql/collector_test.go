@@ -69,7 +69,7 @@ func TestCollectDigestsCapsLimitAtOneHundred(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	mock.ExpectQuery("SELECT DIGEST, DIGEST_TEXT").WithArgs(100).
+	mock.ExpectQuery("SELECT DIGEST, COALESCE\\(DIGEST_TEXT").WithArgs(100).
 		WillReturnRows(sqlmock.NewRows([]string{
 			"DIGEST", "DIGEST_TEXT", "COUNT_STAR", "SUM_TIMER_WAIT", "SUM_LOCK_TIME",
 			"SUM_ROWS_EXAMINED", "SUM_CREATED_TMP_DISK_TABLES", "SUM_NO_INDEX_USED",

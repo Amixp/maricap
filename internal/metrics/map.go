@@ -115,11 +115,38 @@ func FromMySQL(cluster, role string, snapshot mysqlcollector.Snapshot) []model.M
 			Labels: map[string]string{"role": role, "kind": "variable"},
 		})
 	}
+	if snapshot.Topology.ClusterStatus != "" || snapshot.Topology.LocalState != "" {
+		primary, synced := 0.0, 0.0
+		if snapshot.Topology.ClusterStatus == "Primary" {
+			primary = 1
+		}
+		if snapshot.Topology.LocalState == "Synced" {
+			synced = 1
+		}
+		for name, value := range map[string]float64{
+			"maricap_wsrep_primary": primary, "maricap_wsrep_synced": synced,
+			"maricap_wsrep_cluster_size": float64(snapshot.Topology.ClusterSize),
+		} {
+			result = append(result, model.MetricSample{
+				Timestamp: snapshot.CapturedAt, Cluster: cluster, Node: snapshot.NodeID,
+				Name: name, Value: value, Labels: map[string]string{"role": role},
+			})
+		}
+	}
 	return result
 }
 
 func FromHost(cluster, role string, snapshot host.Snapshot) []model.MetricSample {
 	var result []model.MetricSample
+	available := func(source string) bool {
+		prefix := source + ":"
+		for _, flag := range snapshot.QualityFlags {
+			if strings.HasPrefix(flag, prefix) {
+				return false
+			}
+		}
+		return true
+	}
 	add := func(name string, value float64, labels map[string]string) {
 		if labels == nil {
 			labels = make(map[string]string)
@@ -131,21 +158,40 @@ func FromHost(cluster, role string, snapshot host.Snapshot) []model.MetricSample
 			QualityFlags: append([]string(nil), snapshot.QualityFlags...),
 		})
 	}
-	add("maricap_host_memory_total_bytes", float64(snapshot.Memory.Total), nil)
-	add("maricap_host_memory_available_bytes", float64(snapshot.Memory.Available), nil)
-	add("maricap_host_swap_used_bytes", float64(snapshot.Memory.SwapUsed), nil)
-	add("maricap_host_cgroup_memory_limit_bytes", float64(snapshot.CgroupMemoryLimit), nil)
-	add("maricap_host_mariadb_rss_bytes", float64(snapshot.MariaDBRSS), nil)
-	add("maricap_host_cpu_total_ticks_total", float64(snapshot.CPU.Total), nil)
-	add("maricap_host_cpu_busy_ticks_total", float64(snapshot.CPU.Busy), nil)
-	add("maricap_host_cpu_cores", float64(snapshot.CPU.Cores), nil)
-	for resource, pressure := range map[string]host.Pressure{
-		"cpu": snapshot.CPUPressure, "memory": snapshot.MemoryPressure, "io": snapshot.DiskPressure,
+	if available("meminfo") {
+		add("maricap_host_memory_total_bytes", float64(snapshot.Memory.Total), nil)
+		add("maricap_host_memory_available_bytes", float64(snapshot.Memory.Available), nil)
+		add("maricap_host_swap_used_bytes", float64(snapshot.Memory.SwapUsed), nil)
+	}
+	if available("cgroup") {
+		add("maricap_host_cgroup_memory_limit_bytes", float64(snapshot.CgroupMemoryLimit), nil)
+	}
+	if available("mariadb_rss") {
+		add("maricap_host_mariadb_rss_bytes", float64(snapshot.MariaDBRSS), nil)
+	}
+	if available("cpu_stat") {
+		add("maricap_host_cpu_total_ticks_total", float64(snapshot.CPU.Total), nil)
+		add("maricap_host_cpu_busy_ticks_total", float64(snapshot.CPU.Busy), nil)
+		add("maricap_host_cpu_cores", float64(snapshot.CPU.Cores), nil)
+	}
+	for resource, item := range map[string]struct {
+		source   string
+		pressure host.Pressure
+	}{
+		"cpu": {"cpu_psi", snapshot.CPUPressure}, "memory": {"memory_psi", snapshot.MemoryPressure},
+		"io": {"disk_psi", snapshot.DiskPressure},
 	} {
+		if !available(item.source) {
+			continue
+		}
+		pressure := item.pressure
 		add("maricap_host_psi_some_avg10", pressure.SomeAvg10, map[string]string{"resource": resource})
 		add("maricap_host_psi_full_avg10", pressure.FullAvg10, map[string]string{"resource": resource})
 	}
-	diskNames := sortedKeys(snapshot.Disks)
+	diskNames := []string(nil)
+	if available("diskstats") {
+		diskNames = sortedKeys(snapshot.Disks)
+	}
 	for _, device := range diskNames {
 		disk := snapshot.Disks[device]
 		labels := func() map[string]string { return map[string]string{"device": device} }
@@ -156,7 +202,10 @@ func FromHost(cluster, role string, snapshot host.Snapshot) []model.MetricSample
 		add("maricap_host_disk_io_milliseconds_total", float64(disk.IOMillis), labels())
 		add("maricap_host_disk_weighted_milliseconds_total", float64(disk.WeightedMillis), labels())
 	}
-	networkNames := sortedKeys(snapshot.Networks)
+	networkNames := []string(nil)
+	if available("netdev") {
+		networkNames = sortedKeys(snapshot.Networks)
+	}
 	for _, device := range networkNames {
 		network := snapshot.Networks[device]
 		labels := func() map[string]string { return map[string]string{"device": device} }
@@ -164,6 +213,9 @@ func FromHost(cluster, role string, snapshot host.Snapshot) []model.MetricSample
 		add("maricap_host_network_transmit_bytes_total", float64(network.TransmitBytes), labels())
 		add("maricap_host_network_receive_drops_total", float64(network.ReceiveDrops), labels())
 		add("maricap_host_network_transmit_drops_total", float64(network.TransmitDrops), labels())
+	}
+	if !available("df") {
+		return result
 	}
 	for _, filesystem := range snapshot.Filesystems {
 		labels := func() map[string]string {

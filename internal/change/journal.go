@@ -51,7 +51,7 @@ func SaveJournal(path string, journal Journal) error {
 	if err := os.Rename(temporaryPath, path); err != nil {
 		return fmt.Errorf("install apply journal: %w", err)
 	}
-	return nil
+	return syncDirectory(dir)
 }
 
 func LoadJournal(path string) (Journal, error) {

@@ -22,7 +22,7 @@ Observer и apply — разные SQL/SSH users. Apply отключён до
 не используйте эту учётную запись в collector.
 
 Для SSH выдавайте passwordless sudo только бинарникам, используемым managed
-file workflow: `test`, `sha256sum`, `cp`, `chmod`, `install`,
+file workflow: `test`, `sha256sum`, `cp`, `chmod`, `install`, `mv`, `sync`,
 `my_print_defaults`, `rm`. Проверяйте фактические пути этих программ на целевом
 дистрибутиве и по возможности ограничьте sudoers каталогом
 `/etc/my.cnf.d/z99-maricap.cnf` и `/var/tmp/maricap-*`.
@@ -34,6 +34,8 @@ quorum/topology, SST, GTID/binlog, encryption и restart не применяют
 автоматически. `gcache.size` выводится как restart-required manual change.
 
 Перед записью все узлы должны одновременно пройти проверку неизменившегося
-SHA-256 fingerprint, cluster UUID и состояния `Primary/Synced`. Managed cnf
-записывается через temporary file и `install`; значение `SET GLOBAL`
-перечитывается. Любая ошибка запускает обратный rollback.
+SHA-256 fingerprint, cluster UUID, membership, effective values, checksum
+backup-файла и состояния
+`Primary/Synced`; план старше 24 часов отклоняется. Managed cnf проверяется во
+временном файле, синхронизируется и устанавливается atomic rename; значение
+`SET GLOBAL` перечитывается. Любая ошибка запускает обратный rollback.

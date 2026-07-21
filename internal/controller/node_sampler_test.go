@@ -10,6 +10,7 @@ import (
 	"github.com/amixp/maricap/internal/collector/host"
 	mysqlcollector "github.com/amixp/maricap/internal/collector/mysql"
 	"github.com/amixp/maricap/internal/controller"
+	"github.com/amixp/maricap/internal/topology"
 )
 
 type mysqlSource struct {
@@ -56,5 +57,23 @@ func TestNodeSamplerCombinesMySQLAndHostMetrics(t *testing.T) {
 	}
 	if len(got) < 2 {
 		t.Fatalf("combined metrics = %+v", got)
+	}
+}
+
+func TestNodeSamplerMarksReachableButNonPrimaryGaleraAsUnhealthy(t *testing.T) {
+	now := time.Unix(10, 0)
+	sampler := controller.NewNodeSampler("prod", "db1", "both",
+		mysqlSource{snapshot: mysqlcollector.Snapshot{
+			CapturedAt: now, NodeID: "db1", NumericStatus: map[string]float64{"Threads_connected": 10},
+			Topology: topology.NodeView{ClusterStatus: "non-Primary", LocalState: "Donor/Desynced"},
+		}},
+		hostSource{snapshot: host.Snapshot{CapturedAt: now, NodeID: "db1", Memory: host.Memory{Total: 1000, Available: 500}}},
+	)
+	got, err := sampler.Sample(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "not Primary/Synced") {
+		t.Fatalf("Sample() error=%v", err)
+	}
+	if len(got) == 0 {
+		t.Fatal("diagnostic metrics from unhealthy Galera node were discarded")
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -140,70 +141,52 @@ func (c *Client) authorize(request *http.Request) {
 	}
 }
 
-func (c *Client) QueryRange(ctx context.Context, cluster, name string, from, to time.Time, step time.Duration) ([]model.MetricSample, error) {
+func (c *Client) QueryRange(ctx context.Context, cluster, name string, from, to time.Time, _ time.Duration) ([]model.MetricSample, error) {
 	parameters := url.Values{}
-	parameters.Set("query", fmt.Sprintf("{__name__=%q,cluster=%q}", name, cluster))
+	parameters.Add("match[]", fmt.Sprintf("{__name__=%q,cluster=%q}", name, cluster))
 	parameters.Set("start", strconv.FormatFloat(float64(from.UTC().UnixNano())/1e9, 'f', 3, 64))
 	parameters.Set("end", strconv.FormatFloat(float64(to.UTC().UnixNano())/1e9, 'f', 3, 64))
-	parameters.Set("step", strconv.FormatFloat(step.Seconds(), 'f', -1, 64))
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/api/v1/query_range?"+parameters.Encode(), nil)
+	parameters.Set("max_rows_per_line", "10000")
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/api/v1/export?"+parameters.Encode(), nil)
 	if err != nil {
 		return nil, err
 	}
 	c.authorize(request)
 	response, err := c.httpClient.Do(request)
 	if err != nil {
-		return nil, fmt.Errorf("VictoriaMetrics query_range: %w", err)
+		return nil, fmt.Errorf("VictoriaMetrics raw export: %w", err)
 	}
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		message, _ := io.ReadAll(io.LimitReader(response.Body, 4096))
-		return nil, fmt.Errorf("VictoriaMetrics query_range returned %d: %s", response.StatusCode, strings.TrimSpace(string(message)))
-	}
-	var payload struct {
-		Status string `json:"status"`
-		Error  string `json:"error"`
-		Data   struct {
-			ResultType string `json:"resultType"`
-			Result     []struct {
-				Metric map[string]string `json:"metric"`
-				Values [][]any           `json:"values"`
-			} `json:"result"`
-		} `json:"data"`
-	}
-	if err := json.NewDecoder(io.LimitReader(response.Body, 32<<20)).Decode(&payload); err != nil {
-		return nil, fmt.Errorf("decode VictoriaMetrics response: %w", err)
-	}
-	if payload.Status != "success" || payload.Data.ResultType != "matrix" {
-		return nil, fmt.Errorf("VictoriaMetrics query failed: %s", payload.Error)
+		return nil, fmt.Errorf("VictoriaMetrics raw export returned %d: %s", response.StatusCode, strings.TrimSpace(string(message)))
 	}
 	var samples []model.MetricSample
-	for _, series := range payload.Data.Result {
+	decoder := json.NewDecoder(io.LimitReader(response.Body, 32<<20))
+	for {
+		var series struct {
+			Metric     map[string]string `json:"metric"`
+			Values     []float64         `json:"values"`
+			Timestamps []int64           `json:"timestamps"`
+		}
+		if err := decoder.Decode(&series); err != nil {
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			return nil, fmt.Errorf("decode VictoriaMetrics raw export: %w", err)
+		}
+		if len(series.Values) != len(series.Timestamps) {
+			return nil, fmt.Errorf("VictoriaMetrics raw export has %d values and %d timestamps", len(series.Values), len(series.Timestamps))
+		}
 		labels := make(map[string]string)
 		for label, value := range series.Metric {
 			if label != "__name__" && label != "cluster" && label != "node" {
 				labels[label] = value
 			}
 		}
-		for _, pair := range series.Values {
-			if len(pair) != 2 {
-				continue
-			}
-			timestamp, ok := pair[0].(float64)
-			if !ok {
-				continue
-			}
-			valueText, ok := pair[1].(string)
-			if !ok {
-				continue
-			}
-			value, err := strconv.ParseFloat(valueText, 64)
-			if err != nil {
-				return nil, fmt.Errorf("parse VictoriaMetrics sample: %w", err)
-			}
-			seconds, fraction := mathModf(timestamp)
+		for index, value := range series.Values {
 			samples = append(samples, model.MetricSample{
-				Timestamp: time.Unix(int64(seconds), int64(fraction*1e9)).UTC(),
+				Timestamp: time.UnixMilli(series.Timestamps[index]).UTC(),
 				Cluster:   series.Metric["cluster"], Node: series.Metric["node"],
 				Name: series.Metric["__name__"], Value: value, Labels: cloneLabels(labels),
 			})
@@ -216,11 +199,6 @@ func (c *Client) QueryRange(ctx context.Context, cluster, name string, from, to 
 		return samples[i].Timestamp.Before(samples[j].Timestamp)
 	})
 	return samples, nil
-}
-
-func mathModf(value float64) (float64, float64) {
-	seconds := float64(int64(value))
-	return seconds, value - seconds
 }
 
 func cloneLabels(labels map[string]string) map[string]string {

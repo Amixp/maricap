@@ -27,8 +27,9 @@ type CycleResult struct {
 }
 
 type Status struct {
-	Healthy   bool        `json:"healthy"`
-	LastCycle CycleResult `json:"last_cycle"`
+	Healthy          bool        `json:"healthy"`
+	RemoteWriteError string      `json:"remote_write_error,omitempty"`
+	LastCycle        CycleResult `json:"last_cycle"`
 }
 
 type Controller struct {

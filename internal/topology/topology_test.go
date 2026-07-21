@@ -62,3 +62,11 @@ func TestClusterHealthRequiresConsistentPrimarySyncedView(t *testing.T) {
 		t.Fatalf("unhealthy views accepted: %+v", health)
 	}
 }
+
+func TestCandidatesAddsIncomingMembersNotPresentInInventory(t *testing.T) {
+	configured := []config.NodeConfig{{ID: "db1", SQL: config.SQLConfig{Address: "10.0.0.1:3306"}}}
+	got := topology.Candidates(configured, []string{"10.0.0.1:3306", "10.0.0.2:3306"}, "cluster-a")
+	if len(got) != 2 || got[0].ID != "db1" || got[1].ID != "10.0.0.2:3306" || got[1].SQLAddress != "10.0.0.2:3306" {
+		t.Fatalf("candidates=%+v", got)
+	}
+}

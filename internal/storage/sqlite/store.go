@@ -19,8 +19,22 @@ type Store struct {
 }
 
 func Open(path string) (*Store, error) {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	directory := filepath.Dir(path)
+	if err := os.MkdirAll(directory, 0o700); err != nil {
 		return nil, fmt.Errorf("create sqlite directory: %w", err)
+	}
+	if directory == "." || directory == string(filepath.Separator) {
+		return nil, fmt.Errorf("storage.sqlite_path must use a dedicated private directory")
+	}
+	if err := os.Chmod(directory, 0o700); err != nil {
+		return nil, fmt.Errorf("secure sqlite directory: %w", err)
+	}
+	info, err := os.Stat(directory)
+	if err != nil {
+		return nil, fmt.Errorf("stat sqlite directory: %w", err)
+	}
+	if info.Mode().Perm()&0o077 != 0 {
+		return nil, fmt.Errorf("sqlite directory %s must have permissions 0700", directory)
 	}
 	db, err := sql.Open("sqlite", path)
 	if err != nil {
@@ -31,6 +45,12 @@ func Open(path string) (*Store, error) {
 	if err := store.initialize(context.Background()); err != nil {
 		_ = db.Close()
 		return nil, err
+	}
+	for _, file := range []string{path, path + "-wal", path + "-shm"} {
+		if err := os.Chmod(file, 0o600); err != nil && !os.IsNotExist(err) {
+			_ = db.Close()
+			return nil, fmt.Errorf("secure sqlite file: %w", err)
+		}
 	}
 	return store, nil
 }
@@ -115,7 +135,7 @@ DO UPDATE SET metric_value=excluded.metric_value, quality_json=excluded.quality_
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, query,
-			sample.Timestamp.UTC().UnixNano(), sample.Cluster, sample.Node, sample.Name,
+			sample.Timestamp.UTC().Truncate(time.Millisecond).UnixNano(), sample.Cluster, sample.Node, sample.Name,
 			sample.Value, labels, string(quality),
 		); err != nil {
 			return fmt.Errorf("append metric sample: %w", err)
@@ -228,10 +248,38 @@ func (s *Store) QueryDigests(ctx context.Context, cluster string, from, to time.
 	if limit <= 0 || limit > 1000 {
 		limit = 100
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT hour_ns, cluster_id, node_id, digest,
-digest_text, count_star, timer_wait, lock_time, rows_examined, disk_temp_tables, no_index_used
-FROM digest_hourly WHERE cluster_id=? AND hour_ns>=? AND hour_ns<=?
-ORDER BY timer_wait DESC LIMIT ?`, cluster, from.UTC().UnixNano(), to.UTC().UnixNano(), limit)
+	rows, err := s.db.QueryContext(ctx, `WITH ordered AS (
+ SELECT hour_ns, cluster_id, node_id, digest, digest_text,
+        count_star, timer_wait, lock_time, rows_examined, disk_temp_tables, no_index_used,
+        LAG(count_star) OVER w AS prev_count,
+        LAG(timer_wait) OVER w AS prev_timer,
+        LAG(lock_time) OVER w AS prev_lock,
+        LAG(rows_examined) OVER w AS prev_rows,
+        LAG(disk_temp_tables) OVER w AS prev_disk_tmp,
+        LAG(no_index_used) OVER w AS prev_no_index
+ FROM digest_hourly
+ WHERE cluster_id=? AND hour_ns>=? AND hour_ns<=?
+ WINDOW w AS (PARTITION BY cluster_id, node_id, digest ORDER BY hour_ns)
+), period AS (
+ SELECT *,
+   CASE WHEN prev_count IS NULL THEN 0 WHEN count_star>=prev_count THEN count_star-prev_count ELSE count_star END AS d_count,
+   CASE WHEN prev_timer IS NULL THEN 0 WHEN timer_wait>=prev_timer THEN timer_wait-prev_timer ELSE timer_wait END AS d_timer,
+   CASE WHEN prev_lock IS NULL THEN 0 WHEN lock_time>=prev_lock THEN lock_time-prev_lock ELSE lock_time END AS d_lock,
+   CASE WHEN prev_rows IS NULL THEN 0 WHEN rows_examined>=prev_rows THEN rows_examined-prev_rows ELSE rows_examined END AS d_rows,
+   CASE WHEN prev_disk_tmp IS NULL THEN 0 WHEN disk_temp_tables>=prev_disk_tmp THEN disk_temp_tables-prev_disk_tmp ELSE disk_temp_tables END AS d_disk_tmp,
+   CASE WHEN prev_no_index IS NULL THEN 0 WHEN no_index_used>=prev_no_index THEN no_index_used-prev_no_index ELSE no_index_used END AS d_no_index
+ FROM ordered
+)
+SELECT MAX(hour_ns), cluster_id, node_id, digest, MAX(digest_text),
+ CASE WHEN COUNT(*)=1 THEN MAX(count_star) ELSE SUM(d_count) END AS period_count,
+ CASE WHEN COUNT(*)=1 THEN MAX(timer_wait) ELSE SUM(d_timer) END AS period_timer,
+ CASE WHEN COUNT(*)=1 THEN MAX(lock_time) ELSE SUM(d_lock) END AS period_lock,
+ CASE WHEN COUNT(*)=1 THEN MAX(rows_examined) ELSE SUM(d_rows) END AS period_rows,
+ CASE WHEN COUNT(*)=1 THEN MAX(disk_temp_tables) ELSE SUM(d_disk_tmp) END AS period_disk_tmp,
+ CASE WHEN COUNT(*)=1 THEN MAX(no_index_used) ELSE SUM(d_no_index) END AS period_no_index
+FROM period
+GROUP BY cluster_id, node_id, digest
+ORDER BY period_timer DESC LIMIT ?`, cluster, from.UTC().UnixNano(), to.UTC().UnixNano(), limit)
 	if err != nil {
 		return nil, err
 	}

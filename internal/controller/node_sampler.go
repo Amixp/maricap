@@ -61,6 +61,11 @@ func (s *NodeSampler) Sample(ctx context.Context) ([]model.MetricSample, error) 
 		failures = append(failures, "mysql: "+mysqlOutput.err.Error())
 	} else {
 		samples = append(samples, metrics.FromMySQL(s.cluster, s.role, mysqlOutput.snapshot)...)
+		view := mysqlOutput.snapshot.Topology
+		if (view.ClusterStatus != "" || view.LocalState != "") &&
+			(view.ClusterStatus != "Primary" || view.LocalState != "Synced") {
+			failures = append(failures, fmt.Sprintf("mysql: Galera node is not Primary/Synced (status=%s state=%s)", view.ClusterStatus, view.LocalState))
+		}
 	}
 	if hostOutput.err != nil {
 		failures = append(failures, "host: "+hostOutput.err.Error())

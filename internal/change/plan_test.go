@@ -8,6 +8,11 @@ import (
 	"github.com/amixp/maricap/internal/model"
 )
 
+func completeRuleEvidence() model.EvidenceWindow {
+	now := time.Now().UTC()
+	return model.EvidenceWindow{From: now.Add(-7 * 24 * time.Hour), To: now, Completeness: 0.99}
+}
+
 func TestBuildPlanIsDeterministicAndTamperEvident(t *testing.T) {
 	input := change.BuildInput{
 		CreatedAt: time.Date(2026, 7, 21, 1, 2, 3, 0, time.UTC),
@@ -24,7 +29,7 @@ func TestBuildPlanIsDeterministicAndTamperEvident(t *testing.T) {
 		Findings: []model.Finding{{
 			RuleID: "connections.max", Scope: model.Scope{Cluster: "prod", Node: "db1"},
 			Recommended: model.Value{Value: 150, Unit: "connections"}, ChangeClass: model.ChangeDynamic,
-			Formula: "ceil(N-1 / 0.70)", Reason: "N-1 capacity",
+			Formula: "ceil(N-1 / 0.70)", Reason: "N-1 capacity", Evidence: completeRuleEvidence(),
 		}},
 	}
 	first, err := change.BuildPlan(input)
@@ -65,6 +70,75 @@ func TestBuildPlanRejectsIncompleteEvidenceAndUnknownAutomaticVariable(t *testin
 	if change.IsAutoApplyAllowed("innodb_flush_log_at_trx_commit") {
 		t.Fatal("durability variable must never be auto-applied")
 	}
+	plan, err := change.BuildPlan(change.BuildInput{
+		CreatedAt: time.Now(), ClusterID: "prod",
+		Evidence: model.EvidenceWindow{From: time.Now().Add(-7 * 24 * time.Hour), To: time.Now(), Completeness: 0.99},
+		Nodes:    []change.NodeInput{{ID: "db1", Current: map[string]string{"max_connections": "100"}}},
+		Findings: []model.Finding{{
+			RuleID: "connections.max", Scope: model.Scope{Node: "db1"},
+			Recommended: model.Value{Value: 150}, ChangeClass: model.ChangeManual,
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Nodes[0].Changes) != 0 {
+		t.Fatalf("manual finding became automatic change: %+v", plan.Nodes[0].Changes)
+	}
+}
+
+func TestBuildPlanSuppressesAutomaticChangeWithFailedPrecondition(t *testing.T) {
+	plan, err := change.BuildPlan(change.BuildInput{
+		CreatedAt: time.Now(), ClusterID: "prod",
+		Evidence: model.EvidenceWindow{From: time.Now().Add(-7 * 24 * time.Hour), To: time.Now(), Completeness: 0.99},
+		Nodes:    []change.NodeInput{{ID: "db1", Current: map[string]string{"max_connections": "100"}}},
+		Findings: []model.Finding{{
+			RuleID: "connections.max", Scope: model.Scope{Node: "db1"}, Recommended: model.Value{Value: 150},
+			ChangeClass: model.ChangeDynamic, SuppressedBy: []string{"missing_memory_budget"},
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Nodes[0].Changes) != 0 {
+		t.Fatalf("suppressed finding became change: %+v", plan.Nodes[0].Changes)
+	}
+}
+
+func TestBuildPlanSuppressesAutomaticChangeWithoutRuleEvidence(t *testing.T) {
+	plan, err := change.BuildPlan(change.BuildInput{
+		CreatedAt: time.Now(), ClusterID: "prod", Evidence: completeRuleEvidence(),
+		Nodes: []change.NodeInput{{ID: "db1", Current: map[string]string{"max_connections": "100"}}},
+		Findings: []model.Finding{{
+			RuleID: "connections.max", Scope: model.Scope{Node: "db1"}, Recommended: model.Value{Value: 150}, ChangeClass: model.ChangeDynamic,
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Nodes[0].Changes) != 0 {
+		t.Fatalf("finding without rule evidence became change: %+v", plan.Nodes[0].Changes)
+	}
+}
+
+func TestBuildPlanSuppressesAutomaticChangeWithIncompleteRuleEvidence(t *testing.T) {
+	now := time.Now()
+	plan, err := change.BuildPlan(change.BuildInput{
+		CreatedAt: now, ClusterID: "prod",
+		Evidence: model.EvidenceWindow{From: now.Add(-7 * 24 * time.Hour), To: now, Completeness: 0.99},
+		Nodes:    []change.NodeInput{{ID: "db1", Current: map[string]string{"max_connections": "100"}}},
+		Findings: []model.Finding{{
+			RuleID: "connections.max", Scope: model.Scope{Node: "db1"}, Recommended: model.Value{Value: 150},
+			ChangeClass: model.ChangeDynamic,
+			Evidence:    model.EvidenceWindow{From: now.Add(-7 * 24 * time.Hour), To: now, Completeness: 0.50},
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Nodes[0].Changes) != 0 {
+		t.Fatalf("finding with incomplete rule evidence became change: %+v", plan.Nodes[0].Changes)
+	}
 }
 
 func TestRenderManagedConfigContainsOnlyAllowedPersistentChanges(t *testing.T) {
@@ -83,10 +157,10 @@ func TestRenderManagedConfigContainsOnlyAllowedPersistentChanges(t *testing.T) {
 
 func TestBuildPlanMapsCacheAndIOFindingsToAllowlist(t *testing.T) {
 	findings := []model.Finding{
-		{RuleID: "cache.thread_cache_size", Scope: model.Scope{Node: "db1"}, Recommended: model.Value{Value: 32}},
-		{RuleID: "cache.table_open_cache", Scope: model.Scope{Node: "db1"}, Recommended: model.Value{Value: 512}},
-		{RuleID: "innodb.io_capacity", Scope: model.Scope{Node: "db1"}, Recommended: model.Value{Value: 1000}},
-		{RuleID: "innodb.io_capacity_max", Scope: model.Scope{Node: "db1"}, Recommended: model.Value{Value: 2000}},
+		{RuleID: "cache.thread_cache_size", Scope: model.Scope{Node: "db1"}, Recommended: model.Value{Value: 32}, ChangeClass: model.ChangeDynamic, Evidence: completeRuleEvidence()},
+		{RuleID: "cache.table_open_cache", Scope: model.Scope{Node: "db1"}, Recommended: model.Value{Value: 512}, ChangeClass: model.ChangeDynamic, Evidence: completeRuleEvidence()},
+		{RuleID: "innodb.io_capacity", Scope: model.Scope{Node: "db1"}, Recommended: model.Value{Value: 1000}, ChangeClass: model.ChangeDynamic, Evidence: completeRuleEvidence()},
+		{RuleID: "innodb.io_capacity_max", Scope: model.Scope{Node: "db1"}, Recommended: model.Value{Value: 2000}, ChangeClass: model.ChangeDynamic, Evidence: completeRuleEvidence()},
 	}
 	plan, err := change.BuildPlan(change.BuildInput{
 		CreatedAt: time.Now(), ClusterID: "prod",
@@ -103,5 +177,22 @@ func TestBuildPlanMapsCacheAndIOFindingsToAllowlist(t *testing.T) {
 		if !item.AutoApply || !change.IsAutoApplyAllowed(item.Variable) {
 			t.Fatalf("unsafe change=%+v", item)
 		}
+	}
+}
+
+func TestBuildPlanUsesLegacyGaleraApplierVariableOnMariaDB106(t *testing.T) {
+	plan, err := change.BuildPlan(change.BuildInput{
+		CreatedAt: time.Now(), ClusterID: "prod",
+		Evidence: model.EvidenceWindow{From: time.Now().Add(-7 * 24 * time.Hour), To: time.Now(), Completeness: 0.99},
+		Nodes:    []change.NodeInput{{ID: "db1", Current: map[string]string{"wsrep_slave_threads": "4"}}},
+		Findings: []model.Finding{{
+			RuleID: "galera.applier_threads", Scope: model.Scope{Node: "db1"}, Recommended: model.Value{Value: 8}, ChangeClass: model.ChangeDynamic, Evidence: completeRuleEvidence(),
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Nodes[0].Changes) != 1 || plan.Nodes[0].Changes[0].Variable != "wsrep_slave_threads" {
+		t.Fatalf("changes=%+v", plan.Nodes[0].Changes)
 	}
 }

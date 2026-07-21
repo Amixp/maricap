@@ -43,6 +43,18 @@ func SavePlan(path string, plan Plan) error {
 	if err := os.Rename(temporary, path); err != nil {
 		return fmt.Errorf("install plan: %w", err)
 	}
+	return syncDirectory(dir)
+}
+
+func syncDirectory(path string) error {
+	directory, err := os.Open(path)
+	if err != nil {
+		return fmt.Errorf("open state directory: %w", err)
+	}
+	defer directory.Close()
+	if err := directory.Sync(); err != nil {
+		return fmt.Errorf("sync state directory: %w", err)
+	}
 	return nil
 }
 

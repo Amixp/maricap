@@ -18,8 +18,8 @@ const (
 	CommandDiskstats = "cat /proc/diskstats"
 	CommandNetdev    = "cat /proc/net/dev"
 	CommandDF        = "LC_ALL=C df -P -B1"
-	CommandCgroup    = "cat /sys/fs/cgroup/memory.max 2>/dev/null || cat /sys/fs/cgroup/memory/memory.limit_in_bytes"
-	CommandMariaRSS  = "ps -C mariadbd -o rss="
+	CommandCgroup    = "pid=$(pgrep -o -x mariadbd || pgrep -o -x mysqld) && cg=$(awk -F: '$1==\"0\" {print $3; exit} $2 ~ /(^|,)memory(,|$)/ {print $3; exit}' /proc/\"$pid\"/cgroup) && { cat \"/sys/fs/cgroup${cg}/memory.max\" 2>/dev/null || cat \"/sys/fs/cgroup/memory${cg}/memory.limit_in_bytes\"; }"
+	CommandMariaRSS  = "ps -C mariadbd,mysqld -o rss="
 )
 
 func Commands() []string {

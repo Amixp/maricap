@@ -38,10 +38,12 @@ maricap report --config /etc/maricap/maricap.yml --cluster production --format j
 
 Raw history хранится локально 7 дней, query digest — 90 дней. Внешняя история
 пишется Prometheus remote-write в VictoriaMetrics. При её недоступности samples
-остаются в SQLite и повторно отправляются следующими циклами. Отчёт использует
-SQLite как fallback.
+остаются в SQLite и повторно отправляются следующими циклами. Отчёт объединяет
+частичную внешнюю историю с SQLite; `status` показывает `remote_write_error`,
+пока очередь не начнёт успешно выгружаться.
 
-План требует минимум 24 часа и не менее 80% samples на худшем узле. Для
+План требует минимум 24 часа и не менее 80% samples на худшем узле и отдельно
+проверяет полноту метрик каждого автоматизируемого правила. Для
 репрезентативного production-решения используйте обычное окно 7 дней, включая
 пики и регламентные операции.
 
@@ -69,6 +71,7 @@ mkdir -p state/maricap state/victoria-metrics state/ssh
 cp configs/maricap.example.yml configs/maricap.yml
 chmod 0600 configs/maricap.yml state/ssh/id_ed25519 state/ssh/known_hosts
 sudo chown -R 65532:65532 configs/maricap.yml state/maricap state/ssh
+chmod 0700 state/maricap state/ssh
 podman compose up -d --build
 ```
 
@@ -86,7 +89,8 @@ maricap apply --config /etc/maricap/maricap.yml --plan plan.json \
 ```
 
 Apply должен быть явно включён и использует отдельные `apply_sql`/`apply_ssh`
-учётные записи. Он не перезапускает MariaDB. При ошибке текущий и уже изменённые
+учётные записи. План действует 24 часа; более старый план нужно сформировать
+заново. Apply не перезапускает MariaDB. При ошибке текущий и уже изменённые
 узлы откатываются в обратном порядке. Для ручного отката успешного применения:
 
 ```bash

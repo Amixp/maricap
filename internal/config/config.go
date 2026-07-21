@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"strings"
@@ -58,6 +59,18 @@ func (p PolicyConfig) MarshalYAML() (any, error) {
 }
 
 func (p *PolicyConfig) UnmarshalYAML(node *yaml.Node) error {
+	allowed := map[string]struct{}{
+		"sample_interval": {}, "digest_interval": {}, "raw_retention": {},
+		"digest_retention": {}, "report_window": {}, "ist_window": {}, "headroom": {},
+	}
+	if node.Kind == yaml.MappingNode {
+		for index := 0; index+1 < len(node.Content); index += 2 {
+			name := node.Content[index].Value
+			if _, ok := allowed[name]; !ok {
+				return fmt.Errorf("field %s not found in type config.PolicyConfig", name)
+			}
+		}
+	}
 	var raw struct {
 		SampleInterval  string   `yaml:"sample_interval"`
 		DigestInterval  string   `yaml:"digest_interval"`
@@ -187,7 +200,9 @@ func Load(path string) (Config, error) {
 		return Config{}, fmt.Errorf("read config: %w", err)
 	}
 	cfg := defaults()
-	if err := yaml.Unmarshal(body, &cfg); err != nil {
+	decoder := yaml.NewDecoder(bytes.NewReader(body))
+	decoder.KnownFields(true)
+	if err := decoder.Decode(&cfg); err != nil {
 		return Config{}, fmt.Errorf("decode config: %w", err)
 	}
 	if err := cfg.Validate(); err != nil {
@@ -202,6 +217,18 @@ func (c Config) Validate() error {
 	}
 	if c.Storage.SQLitePath == "" {
 		return fmt.Errorf("storage.sqlite_path is required")
+	}
+	if c.Storage.VictoriaMetricsURL == "" {
+		return fmt.Errorf("storage.victoriametrics_url is required")
+	}
+	for name, duration := range map[string]time.Duration{
+		"sample_interval": c.Policy.SampleInterval, "digest_interval": c.Policy.DigestInterval,
+		"raw_retention": c.Policy.RawRetention, "digest_retention": c.Policy.DigestRetention,
+		"report_window": c.Policy.ReportWindow, "ist_window": c.Policy.ISTWindow,
+	} {
+		if duration <= 0 {
+			return fmt.Errorf("policy.%s must be positive", name)
+		}
 	}
 	if c.Policy.Headroom <= 0 || c.Policy.Headroom >= 1 {
 		return fmt.Errorf("policy.headroom must be between 0 and 1")
@@ -220,6 +247,11 @@ func (c Config) Validate() error {
 		clusterIDs[cluster.ID] = struct{}{}
 		if len(cluster.Seeds) == 0 && len(cluster.Nodes) == 0 {
 			return fmt.Errorf("cluster %q requires a seed or node", cluster.ID)
+		}
+		for _, seed := range cluster.Seeds {
+			if seed.ID == "" || seed.SQL.Address == "" || seed.SQL.User == "" {
+				return fmt.Errorf("cluster %q seed requires id, SQL address and user", cluster.ID)
+			}
 		}
 		nodeIDs := make(map[string]struct{}, len(cluster.Nodes))
 		for _, node := range cluster.Nodes {
@@ -246,6 +278,9 @@ func (c Config) Validate() error {
 			}
 			if node.SSH.KnownHostsPath == "" {
 				return fmt.Errorf("cluster %q node %q requires ssh.known_hosts_path", cluster.ID, node.ID)
+			}
+			if node.SSH.Password == "" && node.SSH.KeyPath == "" {
+				return fmt.Errorf("cluster %q node %q requires SSH authentication", cluster.ID, node.ID)
 			}
 			if c.Apply.Enabled {
 				if node.ManagedConfigPath == "" {
@@ -300,7 +335,7 @@ func redact(value string) string {
 }
 
 func (c Config) String() string {
-	b, err := yaml.Marshal(c)
+	b, err := yaml.Marshal(c.Redacted())
 	if err != nil {
 		return "<invalid config>"
 	}

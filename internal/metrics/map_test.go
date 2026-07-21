@@ -7,6 +7,7 @@ import (
 	"github.com/amixp/maricap/internal/collector/host"
 	mysqlcollector "github.com/amixp/maricap/internal/collector/mysql"
 	"github.com/amixp/maricap/internal/metrics"
+	"github.com/amixp/maricap/internal/topology"
 )
 
 func TestFromMySQLExportsOnlyAllowlistedStatus(t *testing.T) {
@@ -53,6 +54,21 @@ func TestFromMySQLExportsOnlyAllowlistedNumericVariables(t *testing.T) {
 	}
 }
 
+func TestFromMySQLExportsBoundedGaleraHealthMetrics(t *testing.T) {
+	snapshot := mysqlcollector.Snapshot{
+		CapturedAt: time.Unix(10, 0), NodeID: "db1",
+		Topology: topology.NodeView{ClusterStatus: "Primary", LocalState: "Synced", ClusterSize: 3},
+	}
+	got := metrics.FromMySQL("prod", "write", snapshot)
+	values := make(map[string]float64)
+	for _, sample := range got {
+		values[sample.Name] = sample.Value
+	}
+	if values["maricap_wsrep_primary"] != 1 || values["maricap_wsrep_synced"] != 1 || values["maricap_wsrep_cluster_size"] != 3 {
+		t.Fatalf("health metrics=%v", values)
+	}
+}
+
 func TestFromHostAddsBoundedDeviceAndFilesystemLabels(t *testing.T) {
 	snapshot := host.Snapshot{
 		CapturedAt: time.Unix(10, 0), NodeID: "db1",
@@ -81,5 +97,25 @@ func TestFromHostAddsBoundedDeviceAndFilesystemLabels(t *testing.T) {
 	}
 	if !foundDisk || !foundFS {
 		t.Fatalf("missing bounded labels: %+v", got)
+	}
+}
+
+func TestFromHostOmitsUnavailableSourceInsteadOfExportingZero(t *testing.T) {
+	snapshot := host.Snapshot{
+		CapturedAt: time.Unix(10, 0), NodeID: "db1", CPU: host.CPU{Total: 100, Busy: 50, Cores: 2},
+		QualityFlags: []string{"meminfo:permission_denied"},
+	}
+	got := metrics.FromHost("prod", "write", snapshot)
+	for _, sample := range got {
+		if sample.Name == "maricap_host_memory_total_bytes" || sample.Name == "maricap_host_memory_available_bytes" {
+			t.Fatalf("unavailable memory exported as zero: %+v", sample)
+		}
+	}
+	foundCPU := false
+	for _, sample := range got {
+		foundCPU = foundCPU || sample.Name == "maricap_host_cpu_cores"
+	}
+	if !foundCPU {
+		t.Fatalf("healthy CPU source was omitted: %+v", got)
 	}
 }
