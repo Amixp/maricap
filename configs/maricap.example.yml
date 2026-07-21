@@ -1,0 +1,45 @@
+schema_version: 1
+
+storage:
+  sqlite_path: /var/lib/maricap/maricap.db
+  victoriametrics_url: http://127.0.0.1:8428
+
+policy:
+  sample_interval: 15s
+  digest_interval: 5m
+  raw_retention: 168h
+  digest_retention: 2160h
+  report_window: 168h
+  ist_window: 2h
+  headroom: 0.30
+
+apply:
+  enabled: false
+
+clusters:
+  - id: production
+    seeds:
+      - id: db1
+        sql:
+          address: 10.20.0.11:3306
+          user: maricap_observer
+          password: change-me
+        ssh:
+          address: 10.20.0.11:22
+          user: maricap_observer
+          key_path: /var/lib/maricap/.ssh/id_ed25519
+          known_hosts_path: /var/lib/maricap/.ssh/known_hosts
+    nodes:
+      - id: db1
+        role: both
+        weight: 100
+        managed_config_path: /etc/my.cnf.d/z99-maricap.cnf
+        sql:
+          address: 10.20.0.11:3306
+          user: maricap_observer
+          password: change-me
+        ssh:
+          address: 10.20.0.11:22
+          user: maricap_observer
+          key_path: /var/lib/maricap/.ssh/id_ed25519
+          known_hosts_path: /var/lib/maricap/.ssh/known_hosts

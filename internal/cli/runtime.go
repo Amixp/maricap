@@ -354,10 +354,21 @@ func inspectPlanNodes(ctx context.Context, cluster config.ClusterConfig) ([]chan
 			return nil, "", err
 		}
 		fingerprint, err := target.Fingerprint(ctx, node.ManagedConfigPath)
+		managedBefore, managedErr := target.ReadManagedValues(ctx, node.ManagedConfigPath)
+		verifiedFingerprint, verifyErr := target.Fingerprint(ctx, node.ManagedConfigPath)
 		_ = runner.Close()
 		_ = database.Close()
 		if err != nil {
 			return nil, "", fmt.Errorf("node %s: %w", node.ID, err)
+		}
+		if managedErr != nil {
+			return nil, "", fmt.Errorf("node %s: %w", node.ID, managedErr)
+		}
+		if verifyErr != nil {
+			return nil, "", fmt.Errorf("node %s: %w", node.ID, verifyErr)
+		}
+		if fingerprint != verifiedFingerprint {
+			return nil, "", fmt.Errorf("node %s managed config changed while plan was built", node.ID)
 		}
 		if clusterUUID == "" {
 			clusterUUID = snapshot.Topology.ClusterUUID
@@ -365,7 +376,7 @@ func inspectPlanNodes(ctx context.Context, cluster config.ClusterConfig) ([]chan
 		views = append(views, snapshot.Topology)
 		inputs = append(inputs, change.NodeInput{
 			ID: node.ID, ManagedConfigPath: node.ManagedConfigPath,
-			ConfigFingerprint: fingerprint, Current: snapshot.Variables,
+			ConfigFingerprint: fingerprint, ManagedBefore: managedBefore, Current: snapshot.Variables,
 		})
 	}
 	if health := topology.Health(views); !health.Healthy {

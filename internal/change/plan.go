@@ -27,6 +27,7 @@ type NodeInput struct {
 	ID                string
 	ManagedConfigPath string
 	ConfigFingerprint string
+	ManagedBefore     map[string]string
 	Current           map[string]string
 }
 
@@ -47,6 +48,7 @@ type NodePlan struct {
 	ID                string            `json:"id"`
 	ManagedConfigPath string            `json:"managed_config_path"`
 	ConfigFingerprint string            `json:"config_fingerprint"`
+	ManagedBefore     map[string]string `json:"managed_before,omitempty"`
 	Before            map[string]string `json:"before"`
 	Changes           []Change          `json:"changes"`
 }
@@ -101,7 +103,8 @@ func BuildPlan(input BuildInput) (Plan, error) {
 	for _, node := range input.Nodes {
 		nodePlan := NodePlan{
 			ID: node.ID, ManagedConfigPath: node.ManagedConfigPath,
-			ConfigFingerprint: node.ConfigFingerprint, Before: cloneStrings(node.Current),
+			ConfigFingerprint: node.ConfigFingerprint, ManagedBefore: cloneStrings(node.ManagedBefore),
+			Before: cloneStrings(node.Current),
 		}
 		for _, finding := range append(findingsByNode[node.ID], findingsByNode[""]...) {
 			nodePlan.Changes = append(nodePlan.Changes, changesForFinding(finding, node.Current)...)
@@ -126,10 +129,24 @@ func changesForFinding(finding model.Finding, current map[string]string) []Chang
 		variables = []string{"max_heap_table_size", "tmp_table_size"}
 	case "galera.applier_threads":
 		variables = []string{"wsrep_applier_threads"}
+	case "cache.thread_cache_size":
+		variables = []string{"thread_cache_size"}
+	case "cache.table_open_cache":
+		variables = []string{"table_open_cache"}
+	case "innodb.io_capacity":
+		variables = []string{"innodb_io_capacity"}
+	case "innodb.io_capacity_max":
+		variables = []string{"innodb_io_capacity_max"}
 	case "galera.gcache_size":
 		return []Change{{
 			RuleID: finding.RuleID, Formula: finding.Formula, Reason: finding.Reason,
 			Variable: "gcache.size", Before: current["gcache.size"],
+			After: value, Dynamic: false, Persist: false, AutoApply: false, RequiresRestart: true,
+		}}
+	case "innodb.redo_log_size":
+		return []Change{{
+			RuleID: finding.RuleID, Formula: finding.Formula, Reason: finding.Reason,
+			Variable: "innodb_log_file_size", Before: current["innodb_log_file_size"],
 			After: value, Dynamic: false, Persist: false, AutoApply: false, RequiresRestart: true,
 		}}
 	default:
@@ -179,13 +196,32 @@ func (p Plan) computeID() string {
 func RenderManagedConfig(node NodePlan) string {
 	changes := append([]Change(nil), node.Changes...)
 	sort.Slice(changes, func(i, j int) bool { return changes[i].Variable < changes[j].Variable })
-	var body strings.Builder
-	body.WriteString("[mariadb]\n# Managed by MariCap. Manual edits will be overwritten.\n")
+	values := make(map[string]string)
+	for variable, value := range node.ManagedBefore {
+		if IsAutoApplyAllowed(variable) && numericValue.MatchString(value) {
+			values[variable] = value
+		}
+	}
+	changed := false
 	for _, item := range changes {
 		if !item.AutoApply || !item.Persist || !IsAutoApplyAllowed(item.Variable) {
 			continue
 		}
-		fmt.Fprintf(&body, "%s = %s\n", item.Variable, item.After)
+		values[item.Variable] = item.After
+		changed = true
+	}
+	if !changed {
+		return ""
+	}
+	variables := make([]string, 0, len(values))
+	for variable := range values {
+		variables = append(variables, variable)
+	}
+	sort.Strings(variables)
+	var body strings.Builder
+	body.WriteString("[mariadb]\n# Managed by MariCap. Manual edits will be overwritten.\n")
+	for _, variable := range variables {
+		fmt.Fprintf(&body, "%s = %s\n", variable, values[variable])
 	}
 	return body.String()
 }

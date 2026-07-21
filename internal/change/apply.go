@@ -61,6 +61,9 @@ func Apply(ctx context.Context, plan Plan, confirmation string, targets []Target
 	var applied []appliedNode
 	for _, node := range plan.Nodes {
 		target := targetByID[node.ID]
+		if err := target.Preflight(ctx, node); err != nil {
+			return rollback(ctx, result, applied, fmt.Errorf("target %s final preflight: %w", node.ID, err))
+		}
 		backup, err := target.Backup(ctx, node.ManagedConfigPath)
 		if err != nil {
 			return rollback(ctx, result, applied, fmt.Errorf("target %s backup: %w", node.ID, err))

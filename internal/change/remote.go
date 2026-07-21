@@ -59,6 +59,52 @@ func (t *RemoteTarget) Fingerprint(ctx context.Context, path string) (string, er
 	return value, nil
 }
 
+func (t *RemoteTarget) ReadManagedValues(ctx context.Context, path string) (map[string]string, error) {
+	if err := validatePath(path); err != nil {
+		return nil, err
+	}
+	command := "if sudo -n test -f " + path + "; then printf 'file:'; sudo -n base64 -w0 -- " + path + "; else printf absent; fi"
+	body, err := t.runner.Run(ctx, command)
+	if err != nil {
+		return nil, fmt.Errorf("read managed config: %w", err)
+	}
+	encoded := strings.TrimSpace(string(body))
+	if encoded == "absent" {
+		return map[string]string{}, nil
+	}
+	if !strings.HasPrefix(encoded, "file:") {
+		return nil, fmt.Errorf("unexpected managed config response")
+	}
+	decoded, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(encoded, "file:"))
+	if err != nil {
+		return nil, fmt.Errorf("decode managed config: %w", err)
+	}
+	return ParseManagedConfig(string(decoded))
+}
+
+func ParseManagedConfig(contents string) (map[string]string, error) {
+	values := make(map[string]string)
+	for _, raw := range strings.Split(contents, "\n") {
+		line := strings.TrimSpace(raw)
+		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") || strings.HasPrefix(line, "[") {
+			continue
+		}
+		parts := strings.SplitN(line, "=", 2)
+		if len(parts) != 2 {
+			continue
+		}
+		variable, value := strings.TrimSpace(parts[0]), strings.TrimSpace(parts[1])
+		if !IsAutoApplyAllowed(variable) {
+			continue
+		}
+		if !numericValue.MatchString(value) {
+			return nil, fmt.Errorf("managed variable %s has non-numeric value", variable)
+		}
+		values[variable] = value
+	}
+	return values, nil
+}
+
 func (t *RemoteTarget) Preflight(ctx context.Context, node NodePlan) error {
 	if node.ID != t.id {
 		return fmt.Errorf("plan target %q does not match %q", node.ID, t.id)
@@ -160,7 +206,7 @@ func (t *RemoteTarget) VerifyHealth(ctx context.Context) error {
 		return err
 	}
 	if status["wsrep_cluster_status"] != "Primary" || status["wsrep_local_state_comment"] != "Synced" {
-		return fmt.Errorf("Galera is not Primary/Synced: status=%q state=%q",
+		return fmt.Errorf("galera is not Primary/Synced: status=%q state=%q",
 			status["wsrep_cluster_status"], status["wsrep_local_state_comment"])
 	}
 	if t.clusterUUID != "" && status["wsrep_cluster_state_uuid"] != t.clusterUUID {

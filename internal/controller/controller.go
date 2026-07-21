@@ -9,6 +9,7 @@ import (
 )
 
 type Sampler interface {
+	ClusterID() string
 	NodeID() string
 	Sample(context.Context) ([]model.MetricSample, error)
 }
@@ -46,6 +47,7 @@ func (c *Controller) CollectOnce(ctx context.Context) CycleResult {
 	result := CycleResult{StartedAt: c.now().UTC(), NodeErrors: make(map[string]string)}
 	type nodeResult struct {
 		index   int
+		cluster string
 		node    string
 		samples []model.MetricSample
 		err     error
@@ -57,29 +59,41 @@ func (c *Controller) CollectOnce(ctx context.Context) CycleResult {
 		go func(index int, sampler Sampler) {
 			defer group.Done()
 			samples, err := sampler.Sample(ctx)
-			results <- nodeResult{index: index, node: sampler.NodeID(), samples: samples, err: err}
+			results <- nodeResult{index: index, cluster: sampler.ClusterID(), node: sampler.NodeID(), samples: samples, err: err}
 		}(index, sampler)
 	}
 	group.Wait()
 	close(results)
 	ordered := make([][]model.MetricSample, len(c.samplers))
+	health := make([]model.MetricSample, len(c.samplers))
 	for item := range results {
 		if item.err != nil {
 			result.NodeErrors[item.node] = item.err.Error()
 		}
 		ordered[item.index] = item.samples
+		up := 1.0
+		if item.err != nil {
+			up = 0
+		}
+		health[item.index] = model.MetricSample{
+			Cluster: item.cluster, Node: item.node, Name: "maricap_controller_node_up", Value: up,
+		}
 	}
 	var samples []model.MetricSample
 	for _, group := range ordered {
 		samples = append(samples, group...)
 	}
 	result.Samples = len(samples)
+	result.CompletedAt = c.now().UTC()
+	for index := range health {
+		health[index].Timestamp = result.CompletedAt
+	}
+	samples = append(samples, health...)
 	if len(samples) > 0 {
 		if err := c.sink.Ingest(ctx, samples); err != nil {
 			result.StorageError = err.Error()
 		}
 	}
-	result.CompletedAt = c.now().UTC()
 	c.mu.Lock()
 	c.status = Status{
 		Healthy:   len(result.NodeErrors) == 0 && result.StorageError == "" && len(c.samplers) > 0,

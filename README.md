@@ -1,21 +1,77 @@
 # MariCap
 
-MariCap — read-only по умолчанию анализатор длительной нагрузки MariaDB Galera
-Cluster. Он собирает метрики MariaDB и Linux, хранит временные ряды в
-VictoriaMetrics с локальным SQLite fallback и формирует доказательные
-рекомендации по соединениям, памяти, InnoDB, Galera и ресурсам узлов.
+MariCap — Go-контроллер длительного анализа нагрузки MariaDB 10.6+ Galera
+Cluster. Он собирает SQL и Linux-метрики, моделирует потерю одного узла,
+рассчитывает безопасные лимиты и необходимые CPU/RAM/disk-ресурсы. По умолчанию
+все операции read-only.
 
-Проект находится в начальной разработке. Поддерживаемая платформа: Linux,
-MariaDB 10.6 и новее.
+## Что рассчитывается
 
-## Принципы
+- `max_connections` по фактическому пику, весам трафика и худшему N-1 сценарию;
+- memory-safe cap с учётом MariaDB RSS, остальных процессов, session buffers и
+  30% запаса;
+- `innodb_buffer_pool_size`, temporary table limits и Galera applier threads по
+  совокупности counters и resource pressure;
+- `gcache.size` из p95 скорости write-set, IST-окна и запаса;
+- минимальные CPU cores, RAM и disk throughput для N-1;
+- top query digests из Performance Schema без отправки SQL-текста во внешнее
+  хранилище.
 
-- никаких изменений узлов при сборе и построении отчёта;
-- расчёт ёмкости с запасом и моделированием N-1;
-- каждая рекомендация содержит исходные метрики, формулу и confidence;
-- применение возможно только по неизменяемому плану и никогда не перезапускает
-  MariaDB автоматически.
+Каждая рекомендация содержит observed/recommended, формулу, reason, evidence,
+severity и confidence. Текстовый отчёт — русский; JSON-схема и rule IDs
+стабильны.
 
-Архитектура описана в
-[`docs/superpowers/specs/2026-07-21-maricap-design.md`](docs/superpowers/specs/2026-07-21-maricap-design.md).
+## Быстрый старт
 
+Требуются Go 1.25+, Linux-узлы MariaDB и VictoriaMetrics (при его отказе
+используется локальный SQLite fallback).
+
+```bash
+go build -trimpath -o maricap ./cmd/maricap
+./maricap init --output maricap.yml
+chmod 0600 maricap.yml
+# заполните inventory, SQL/SSH credentials и known_hosts
+./maricap discover --config maricap.yml
+./maricap serve --config maricap.yml
+```
+
+После накопления обычного семидневного окна:
+
+```bash
+./maricap report --config maricap.yml --cluster production
+./maricap report --config maricap.yml --cluster production --format json
+./maricap plan --config maricap.yml --cluster production -o plan.json
+```
+
+## Хранение и отказоустойчивость
+
+Каждый sample сначала атомарно сохраняется в SQLite WAL, затем отправляется
+Prometheus remote-write в VictoriaMetrics. Неотправленные samples остаются в
+очереди. По умолчанию SQLite хранит raw 7 дней и почасовые digest 90 дней;
+VictoriaMetrics в готовом Compose — 12 месяцев.
+
+Counter rates вычисляются по дельтам без `FLUSH STATUS`, с пропуском reset и
+длинных разрывов. Completeness берётся по худшему узлу, поэтому доступность
+остальных участников не маскирует потерю истории одного node.
+
+## Безопасное применение
+
+Apply доступен только при `apply.enabled: true`, отдельных `apply_sql` и
+`apply_ssh` users и точном `--confirm <plan_id>`. План фиксирует cluster UUID,
+SHA-256 fingerprints, before/after, формулы и evidence.
+
+Автоматизируются только allowlisted динамические параметры. Managed cnf
+записывается атомарно, проверяется через `my_print_defaults`, `SET GLOBAL`
+перечитывается. Ошибка откатывает узлы в обратном порядке. MariCap никогда не
+автоматизирует restart, durability, quorum/topology, SST, GTID/binlog или
+encryption.
+
+## Документация
+
+- [Эксплуатация](docs/operations.md)
+- [Безопасность](docs/security.md)
+- [Диагностика](docs/troubleshooting.md)
+- [Архитектура](docs/superpowers/specs/2026-07-21-maricap-design.md)
+- [Пример конфигурации](configs/maricap.example.yml)
+
+Лицензия: MIT.

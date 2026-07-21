@@ -123,3 +123,13 @@ func TestRemoteTargetManagedFileCommandsAreAtomicAndRestorable(t *testing.T) {
 		}
 	}
 }
+
+func TestParseManagedConfigKeepsOnlyNumericAllowlistedValues(t *testing.T) {
+	got, err := change.ParseManagedConfig("[mariadb]\nmax_connections = 150\ninnodb_flush_log_at_trx_commit=0\nplugin=x\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got["max_connections"] != "150" {
+		t.Fatalf("values=%v", got)
+	}
+}

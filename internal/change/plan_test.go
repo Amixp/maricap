@@ -68,12 +68,40 @@ func TestBuildPlanRejectsIncompleteEvidenceAndUnknownAutomaticVariable(t *testin
 }
 
 func TestRenderManagedConfigContainsOnlyAllowedPersistentChanges(t *testing.T) {
-	node := change.NodePlan{ID: "db1", Changes: []change.Change{
+	node := change.NodePlan{ID: "db1", ManagedBefore: map[string]string{"thread_cache_size": "32"}, Changes: []change.Change{
 		{Variable: "max_connections", After: "150", Persist: true, AutoApply: true},
 		{Variable: "gcache.size", After: "1G", Persist: false, AutoApply: false},
 	}}
 	got := change.RenderManagedConfig(node)
-	if got != "[mariadb]\n# Managed by MariCap. Manual edits will be overwritten.\nmax_connections = 150\n" {
+	if got != "[mariadb]\n# Managed by MariCap. Manual edits will be overwritten.\nmax_connections = 150\nthread_cache_size = 32\n" {
 		t.Fatalf("managed config = %q", got)
+	}
+	if got := change.RenderManagedConfig(change.NodePlan{Changes: []change.Change{{Variable: "gcache.size"}}}); got != "" {
+		t.Fatalf("manual-only plan rendered config %q", got)
+	}
+}
+
+func TestBuildPlanMapsCacheAndIOFindingsToAllowlist(t *testing.T) {
+	findings := []model.Finding{
+		{RuleID: "cache.thread_cache_size", Scope: model.Scope{Node: "db1"}, Recommended: model.Value{Value: 32}},
+		{RuleID: "cache.table_open_cache", Scope: model.Scope{Node: "db1"}, Recommended: model.Value{Value: 512}},
+		{RuleID: "innodb.io_capacity", Scope: model.Scope{Node: "db1"}, Recommended: model.Value{Value: 1000}},
+		{RuleID: "innodb.io_capacity_max", Scope: model.Scope{Node: "db1"}, Recommended: model.Value{Value: 2000}},
+	}
+	plan, err := change.BuildPlan(change.BuildInput{
+		CreatedAt: time.Now(), ClusterID: "prod",
+		Evidence: model.EvidenceWindow{From: time.Now().Add(-7 * 24 * time.Hour), To: time.Now(), Completeness: 0.99},
+		Nodes:    []change.NodeInput{{ID: "db1", Current: map[string]string{}}}, Findings: findings,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Nodes[0].Changes) != 4 {
+		t.Fatalf("changes=%+v", plan.Nodes[0].Changes)
+	}
+	for _, item := range plan.Nodes[0].Changes {
+		if !item.AutoApply || !change.IsAutoApplyAllowed(item.Variable) {
+			t.Fatalf("unsafe change=%+v", item)
+		}
 	}
 }

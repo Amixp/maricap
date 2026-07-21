@@ -54,6 +54,7 @@ func Analyze(dataset Dataset) (model.Report, error) {
 	report.Findings = append(report.Findings, analyzeBufferPool(dataset, evidence)...)
 	report.Findings = append(report.Findings, analyzeTempTables(dataset, evidence)...)
 	report.Findings = append(report.Findings, analyzeGaleraFlowControl(dataset, evidence)...)
+	report.Findings = append(report.Findings, analyzeCachesAndIO(dataset, evidence)...)
 	report.Findings = append(report.Findings, analyzeResources(dataset, evidence)...)
 	sort.SliceStable(report.Findings, func(i, j int) bool {
 		if report.Findings[i].RuleID == report.Findings[j].RuleID {

@@ -43,3 +43,13 @@
   query digests и применяет raw/digest retention.
 - Безопасность evidence усилена расчётом полноты по худшему узлу, чтобы отказ
   одного узла не скрывался данными оставшихся участников кластера.
+- Health series `maricap_controller_node_up`, hardened systemd unit, статический
+  OCI image, Compose с VictoriaMetrics 1.144.0 и годовым retention.
+- CI для форматирования, unit/race/vet/staticcheck/govulncheck и статических
+  Linux amd64/arm64 builds, Makefile и русские руководства по эксплуатации,
+  безопасности и диагностике.
+- Зависимости Prometheus protobuf и `x/crypto/ssh` обновлены до версий без
+  вызываемых уязвимостей по `govulncheck`.
+- Rule pack дополнен рекомендациями для thread/table caches,
+  `innodb_io_capacity(_max)` и размера redo log; managed cnf сохраняет прежние
+  allowlisted значения и не записывается для manual-only plan.

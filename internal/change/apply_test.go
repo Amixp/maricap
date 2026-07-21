@@ -14,16 +14,37 @@ type fakeTarget struct {
 	id          string
 	fingerprint string
 	failSet     bool
+	staleAfter  int
+	preflights  int
 	events      *[]string
 }
 
 func (t *fakeTarget) ID() string { return t.id }
 func (t *fakeTarget) Preflight(context.Context, change.NodePlan) error {
 	*t.events = append(*t.events, "preflight:"+t.id)
-	if t.fingerprint != "ok" {
+	t.preflights++
+	if t.fingerprint != "ok" || t.staleAfter > 0 && t.preflights > t.staleAfter {
 		return errors.New("stale fingerprint")
 	}
 	return nil
+}
+
+func TestApplyRechecksNodeImmediatelyBeforeBackup(t *testing.T) {
+	plan := applyPlan(t)
+	var events []string
+	targets := []change.Target{
+		&fakeTarget{id: "db1", fingerprint: "ok", staleAfter: 1, events: &events},
+		&fakeTarget{id: "db2", fingerprint: "ok", events: &events},
+	}
+	_, err := change.Apply(context.Background(), plan, plan.PlanID, targets)
+	if err == nil {
+		t.Fatal("Apply() accepted fingerprint changed after cluster preflight")
+	}
+	for _, event := range events {
+		if event == "backup:db1" || event == "write:db1" {
+			t.Fatalf("unsafe event sequence: %v", events)
+		}
+	}
 }
 func (t *fakeTarget) Backup(context.Context, string) (string, error) {
 	*t.events = append(*t.events, "backup:"+t.id)

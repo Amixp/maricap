@@ -1,0 +1,25 @@
+services:
+  victoria-metrics:
+    image: victoriametrics/victoria-metrics:v1.144.0
+    command:
+      - -storageDataPath=/storage
+      - -retentionPeriod=12
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8428:8428"
+    volumes:
+      - ./state/victoria-metrics:/storage
+
+  maricap:
+    build:
+      context: .
+      dockerfile: Containerfile
+    image: maricap:local
+    restart: unless-stopped
+    depends_on:
+      - victoria-metrics
+    volumes:
+      - ./configs/maricap.yml:/etc/maricap/maricap.yml:ro
+      - ./state/maricap:/var/lib/maricap
+      - ./state/ssh:/var/lib/maricap/.ssh:ro
+    command: ["serve", "--config", "/etc/maricap/maricap.yml"]

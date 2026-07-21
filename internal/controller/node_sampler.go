@@ -31,7 +31,8 @@ func NewNodeSampler(cluster, nodeID, role string, mysql MySQLSource, host HostSo
 	return &NodeSampler{cluster: cluster, nodeID: nodeID, role: role, mysql: mysql, host: host}
 }
 
-func (s *NodeSampler) NodeID() string { return s.nodeID }
+func (s *NodeSampler) NodeID() string    { return s.nodeID }
+func (s *NodeSampler) ClusterID() string { return s.cluster }
 
 func (s *NodeSampler) Sample(ctx context.Context) ([]model.MetricSample, error) {
 	type mysqlResult struct {
