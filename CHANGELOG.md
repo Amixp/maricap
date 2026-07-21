@@ -30,3 +30,8 @@
   bounded labels и SQLite fallback при недоступности внешнего хранилища.
 - Параллельный controller, сохраняющий данные здоровых источников при частичном
   отказе узла, и production runtime для SQL/SSH/storage wiring.
+- Анализатор completeness/confidence, counter reset, weighted N-1 соединений,
+  memory-safe cap, `gcache.size`, CPU/RAM/disk capacity, buffer pool, temporary
+  tables и Galera flow control.
+- Единый источник данных для русского текстового и стабильного JSON-отчёта с
+  локальными top query digests.

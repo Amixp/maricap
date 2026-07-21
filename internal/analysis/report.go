@@ -1,0 +1,220 @@
+package analysis
+
+import (
+	"fmt"
+	"math"
+	"sort"
+	"time"
+
+	"github.com/amixp/maricap/internal/config"
+	"github.com/amixp/maricap/internal/model"
+)
+
+type Dataset struct {
+	Cluster   config.ClusterConfig
+	From      time.Time
+	To        time.Time
+	Interval  time.Duration
+	Headroom  float64
+	ISTWindow time.Duration
+	Backend   string
+	Series    map[string][]model.MetricSample
+	Digests   []model.DigestAggregate
+}
+
+func Analyze(dataset Dataset) (model.Report, error) {
+	if dataset.Cluster.ID == "" || !dataset.To.After(dataset.From) || dataset.Interval <= 0 {
+		return model.Report{}, fmt.Errorf("cluster, evidence window and interval are required")
+	}
+	if dataset.Headroom <= 0 || dataset.Headroom >= 1 {
+		return model.Report{}, fmt.Errorf("headroom must be between 0 and 1")
+	}
+	if dataset.ISTWindow <= 0 {
+		dataset.ISTWindow = 2 * time.Hour
+	}
+	connectionSeries := dataset.Series["maricap_mysql_threads_connected"]
+	completeness := Completeness(connectionSeries, dataset.From, dataset.To, dataset.Interval)
+	evidence := model.EvidenceWindow{From: dataset.From, To: dataset.To, Completeness: completeness}
+	report := model.Report{
+		SchemaVersion: 1, GeneratedAt: dataset.To.UTC(), Cluster: dataset.Cluster.ID,
+		SourceBackend: dataset.Backend, Evidence: evidence, QueryDigests: dataset.Digests,
+	}
+	connectionFindings, err := analyzeConnections(dataset, evidence)
+	if err != nil {
+		return model.Report{}, err
+	}
+	report.Findings = append(report.Findings, connectionFindings...)
+	if finding, ok := analyzeGCache(dataset, evidence); ok {
+		report.Findings = append(report.Findings, finding)
+	}
+	report.Findings = append(report.Findings, analyzeBufferPool(dataset, evidence)...)
+	report.Findings = append(report.Findings, analyzeTempTables(dataset, evidence)...)
+	report.Findings = append(report.Findings, analyzeGaleraFlowControl(dataset, evidence)...)
+	report.Findings = append(report.Findings, analyzeResources(dataset, evidence)...)
+	sort.SliceStable(report.Findings, func(i, j int) bool {
+		if report.Findings[i].RuleID == report.Findings[j].RuleID {
+			return report.Findings[i].Scope.Node < report.Findings[j].Scope.Node
+		}
+		return report.Findings[i].RuleID < report.Findings[j].RuleID
+	})
+	return report, nil
+}
+
+func analyzeConnections(dataset Dataset, evidence model.EvidenceWindow) ([]model.Finding, error) {
+	samples := dataset.Series["maricap_mysql_threads_connected"]
+	if len(samples) == 0 || len(dataset.Cluster.Nodes) < 2 {
+		return nil, nil
+	}
+	poolPeak := alignedSumPeak(samples, dataset.From, dataset.Interval)
+	nodes := make([]ConnectionNode, 0, len(dataset.Cluster.Nodes))
+	for _, node := range dataset.Cluster.Nodes {
+		nodes = append(nodes, ConnectionNode{
+			ID: node.ID, Weight: node.Weight, ObservedPeak: peakForNode(samples, node.ID),
+			MemorySafeCap: memorySafeCapFor(dataset, node.ID),
+		})
+	}
+	capacity, err := ConnectionCapacity(ConnectionInput{PoolPeak: poolPeak, Headroom: dataset.Headroom, Nodes: nodes})
+	if err != nil {
+		return nil, err
+	}
+	current := dataset.Series["maricap_mysql_variable_max_connections"]
+	confidence := Confidence(dataset.To.Sub(dataset.From), evidence.Completeness)
+	findings := make([]model.Finding, 0, len(capacity.Nodes)*2)
+	for _, result := range capacity.Nodes {
+		currentLimit := latestForNode(current, result.ID)
+		severity := model.SeverityInfo
+		reason := "Текущий лимит покрывает расчётный N-1 спрос"
+		if currentLimit < float64(result.RequiredLimit) {
+			severity = model.SeverityWarning
+			reason = "Текущий лимит ниже расчётного N-1 спроса с запасом 30%"
+		}
+		if result.NeedsMoreMemory {
+			severity = model.SeverityCritical
+			reason = "Требуемый лимит соединений превышает безопасную ёмкость памяти; нужен pool или дополнительная RAM"
+		}
+		finding := model.Finding{
+			RuleID: "connections.max", Severity: severity, Confidence: confidence,
+			Scope:       model.Scope{Cluster: dataset.Cluster.ID, Node: result.ID},
+			Observed:    model.Value{Value: result.ObservedPeak, Unit: "connections"},
+			Recommended: model.Value{Value: float64(result.RecommendedLimit), Unit: "connections"},
+			Formula:     fmt.Sprintf("ceil(max(%.2f, %.2f) / %.2f) + max(5, 2%%)", result.ObservedPeak, result.ProjectedNMinusOne, 1-dataset.Headroom),
+			Reason:      reason, ChangeClass: model.ChangeDynamic, Evidence: evidence,
+		}
+		if result.NeedsMoreMemory {
+			finding.SuppressedBy = []string{"memory_safe_cap"}
+		}
+		findings = append(findings, finding)
+	}
+	return findings, nil
+}
+
+func analyzeGCache(dataset Dataset, evidence model.EvidenceWindow) (model.Finding, bool) {
+	rates := CounterRates(dataset.Series["maricap_wsrep_replicated_bytes_total"], dataset.Interval)
+	if len(rates) == 0 {
+		return model.Finding{}, false
+	}
+	p95 := Quantile(rates, 0.95)
+	size := GCacheSize(rates, dataset.ISTWindow, dataset.Headroom)
+	return model.Finding{
+		RuleID: "galera.gcache_size", Severity: model.SeverityInfo,
+		Confidence:  Confidence(dataset.To.Sub(dataset.From), evidence.Completeness),
+		Scope:       model.Scope{Cluster: dataset.Cluster.ID},
+		Observed:    model.Value{Value: p95, Unit: "bytes_per_second"},
+		Recommended: model.Value{Value: float64(size), Unit: "bytes"},
+		Formula:     fmt.Sprintf("p95(write_set_bytes_per_second) * %s * %.2f", dataset.ISTWindow, 1+dataset.Headroom),
+		Reason:      "Размер покрывает согласованное IST-окно и снижает вероятность SST",
+		ChangeClass: model.ChangeRestartNeeded, RequiresRestart: true, Evidence: evidence,
+	}, true
+}
+
+func alignedSumPeak(samples []model.MetricSample, from time.Time, interval time.Duration) float64 {
+	buckets := make(map[int64]float64)
+	for _, sample := range samples {
+		bucket := int64(sample.Timestamp.Sub(from) / interval)
+		buckets[bucket] += sample.Value
+	}
+	peak := 0.0
+	for _, value := range buckets {
+		if value > peak {
+			peak = value
+		}
+	}
+	return peak
+}
+
+func peakForNode(samples []model.MetricSample, node string) float64 {
+	peak := 0.0
+	for _, sample := range samples {
+		if sample.Node == node && sample.Value > peak {
+			peak = sample.Value
+		}
+	}
+	return peak
+}
+
+func latestForNode(samples []model.MetricSample, node string) float64 {
+	var latest time.Time
+	value := 0.0
+	for _, sample := range samples {
+		if sample.Node == node && (latest.IsZero() || sample.Timestamp.After(latest)) {
+			latest, value = sample.Timestamp, sample.Value
+		}
+	}
+	return value
+}
+
+func valuesForNode(samples []model.MetricSample, node string) []float64 {
+	var result []float64
+	for _, sample := range samples {
+		if sample.Node == node {
+			result = append(result, sample.Value)
+		}
+	}
+	return result
+}
+
+func memorySafeCapFor(dataset Dataset, node string) int {
+	ram := latestForNode(dataset.Series["maricap_host_memory_total_bytes"], node)
+	cgroup := latestForNode(dataset.Series["maricap_host_cgroup_memory_limit_bytes"], node)
+	if cgroup > 0 && (ram == 0 || cgroup < ram) {
+		ram = cgroup
+	}
+	if ram == 0 {
+		return 0
+	}
+	rssValues := valuesForNode(dataset.Series["maricap_host_mariadb_rss_bytes"], node)
+	baseRSS := Quantile(rssValues, 0.10)
+	usedValues := valuesForNode(dataset.Series["maricap_host_memory_available_bytes"], node)
+	var other []float64
+	for index, available := range usedValues {
+		rss := baseRSS
+		if index < len(rssValues) {
+			rss = rssValues[index]
+		}
+		value := ram - available - rss
+		if value > 0 {
+			other = append(other, value)
+		}
+	}
+	perConnectionNames := []string{
+		"maricap_mysql_variable_thread_stack_bytes", "maricap_mysql_variable_net_buffer_length_bytes",
+		"maricap_mysql_variable_sort_buffer_size_bytes", "maricap_mysql_variable_join_buffer_size_bytes",
+		"maricap_mysql_variable_read_buffer_size_bytes", "maricap_mysql_variable_read_rnd_buffer_size_bytes",
+	}
+	perConnection := 0.0
+	for _, name := range perConnectionNames {
+		perConnection += latestForNode(dataset.Series[name], node)
+	}
+	tmp := math.Min(
+		latestForNode(dataset.Series["maricap_mysql_variable_tmp_table_size_bytes"], node),
+		latestForNode(dataset.Series["maricap_mysql_variable_max_heap_table_size_bytes"], node),
+	)
+	perConnection += tmp
+	if perConnection <= 0 {
+		return 0
+	}
+	return MemorySafeConnectionCap(MemoryBudget{
+		RAMLimit: uint64(ram), Headroom: dataset.Headroom, OtherRSSP99: uint64(Quantile(other, 0.99)),
+		BaseMariaDBRSS: uint64(baseRSS), PerConnection: uint64(perConnection),
+	})
+}
