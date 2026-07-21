@@ -3,8 +3,8 @@ package topology_test
 import (
 	"testing"
 
-	"github.com/riveraja/maricap/internal/config"
-	"github.com/riveraja/maricap/internal/topology"
+	"github.com/amixp/maricap/internal/config"
+	"github.com/amixp/maricap/internal/topology"
 )
 
 func TestMergeKeepsExplicitNodeAndAddsIncompleteDiscoveredNode(t *testing.T) {

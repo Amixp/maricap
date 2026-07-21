@@ -59,8 +59,11 @@ type Finding struct {
 }
 
 type Report struct {
-	SchemaVersion int       `json:"schema_version"`
-	GeneratedAt   time.Time `json:"generated_at"`
-	Cluster       string    `json:"cluster"`
-	Findings      []Finding `json:"findings"`
+	SchemaVersion int               `json:"schema_version"`
+	GeneratedAt   time.Time         `json:"generated_at"`
+	Cluster       string            `json:"cluster"`
+	SourceBackend string            `json:"source_backend"`
+	Evidence      EvidenceWindow    `json:"evidence"`
+	Findings      []Finding         `json:"findings"`
+	QueryDigests  []DigestAggregate `json:"query_digests,omitempty"`
 }

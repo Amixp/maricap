@@ -51,13 +51,25 @@ func ParseMeminfo(reader io.Reader) (Memory, error) {
 type CPU struct {
 	Total uint64 `json:"total_ticks"`
 	Busy  uint64 `json:"busy_ticks"`
+	Cores int    `json:"cores"`
 }
 
 func ParseCPUStat(reader io.Reader) (CPU, error) {
+	var result CPU
+	found := false
 	scanner := bufio.NewScanner(reader)
 	for scanner.Scan() {
 		fields := strings.Fields(scanner.Text())
-		if len(fields) == 0 || fields[0] != "cpu" {
+		if len(fields) == 0 {
+			continue
+		}
+		if strings.HasPrefix(fields[0], "cpu") && fields[0] != "cpu" {
+			if _, err := strconv.Atoi(strings.TrimPrefix(fields[0], "cpu")); err == nil {
+				result.Cores++
+			}
+			continue
+		}
+		if fields[0] != "cpu" {
 			continue
 		}
 		if len(fields) < 9 {
@@ -76,12 +88,16 @@ func ParseCPUStat(reader io.Reader) (CPU, error) {
 			total += value
 		}
 		idle := values[3] + values[4]
-		return CPU{Total: total, Busy: total - idle}, nil
+		result.Total, result.Busy = total, total-idle
+		found = true
 	}
 	if err := scanner.Err(); err != nil {
 		return CPU{}, err
 	}
-	return CPU{}, fmt.Errorf("aggregate cpu line not found")
+	if !found {
+		return CPU{}, fmt.Errorf("aggregate cpu line not found")
+	}
+	return result, nil
 }
 
 type Pressure struct {

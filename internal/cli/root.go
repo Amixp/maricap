@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/riveraja/maricap/internal/config"
+	"github.com/amixp/maricap/internal/config"
 	"github.com/spf13/cobra"
 	"gopkg.in/yaml.v3"
 )

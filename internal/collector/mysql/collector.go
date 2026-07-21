@@ -7,8 +7,8 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/riveraja/maricap/internal/mariadb"
-	"github.com/riveraja/maricap/internal/topology"
+	"github.com/amixp/maricap/internal/mariadb"
+	"github.com/amixp/maricap/internal/topology"
 )
 
 type DB interface {

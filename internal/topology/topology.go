@@ -6,7 +6,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/riveraja/maricap/internal/config"
+	"github.com/amixp/maricap/internal/config"
 )
 
 type DiscoveredNode struct {

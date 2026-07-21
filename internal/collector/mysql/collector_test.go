@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
-	"github.com/riveraja/maricap/internal/collector/mysql"
+	"github.com/amixp/maricap/internal/collector/mysql"
 )
 
 func TestCollectBuildsNumericTextAndTopologySnapshot(t *testing.T) {

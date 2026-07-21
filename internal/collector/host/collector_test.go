@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/riveraja/maricap/internal/collector/host"
+	"github.com/amixp/maricap/internal/collector/host"
 )
 
 type fakeRunner struct {

@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/riveraja/maricap/internal/config"
+	"github.com/amixp/maricap/internal/config"
 )
 
 const validConfig = `

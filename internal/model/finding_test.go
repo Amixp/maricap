@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/riveraja/maricap/internal/model"
+	"github.com/amixp/maricap/internal/model"
 )
 
 func TestFindingJSONUsesStableContract(t *testing.T) {

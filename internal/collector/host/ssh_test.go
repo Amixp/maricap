@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/riveraja/maricap/internal/collector/host"
+	"github.com/amixp/maricap/internal/collector/host"
 )
 
 func TestNewSSHRunnerRequiresKnownHosts(t *testing.T) {

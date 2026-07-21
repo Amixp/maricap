@@ -7,8 +7,8 @@ import (
 	"sort"
 	"testing"
 
-	"github.com/riveraja/maricap/internal/cli"
-	"github.com/riveraja/maricap/internal/config"
+	"github.com/amixp/maricap/internal/cli"
+	"github.com/amixp/maricap/internal/config"
 )
 
 func TestRootExposesStableCommands(t *testing.T) {

@@ -23,3 +23,10 @@
 - SSH collector Linux-метрик с проверкой `known_hosts`, повторным использованием
   соединения, независимыми источниками `/proc`, PSI, cgroup, disk, network и
   filesystem и явными quality flags при частичном сборе.
+- Публичный Go module исправлен на `github.com/amixp/maricap`.
+- SQLite WAL-хранилище с идемпотентной raw-историей, retention, digest-агрегатами
+  и атомарной очередью доставки.
+- Prometheus remote-write и MetricsQL-клиент VictoriaMetrics с Snappy/protobuf,
+  bounded labels и SQLite fallback при недоступности внешнего хранилища.
+- Параллельный controller, сохраняющий данные здоровых источников при частичном
+  отказе узла, и production runtime для SQL/SSH/storage wiring.

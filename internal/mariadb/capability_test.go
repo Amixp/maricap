@@ -3,7 +3,7 @@ package mariadb_test
 import (
 	"testing"
 
-	"github.com/riveraja/maricap/internal/mariadb"
+	"github.com/amixp/maricap/internal/mariadb"
 )
 
 func TestDetectCapabilitiesAcrossSupportedVersions(t *testing.T) {

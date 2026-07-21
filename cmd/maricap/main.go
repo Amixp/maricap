@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/riveraja/maricap/internal/cli"
+	"github.com/amixp/maricap/internal/cli"
 )
 
 var version = "dev"

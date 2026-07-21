@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/riveraja/maricap/internal/collector/host"
+	"github.com/amixp/maricap/internal/collector/host"
 )
 
 func TestParseMeminfoConvertsKiBToBytes(t *testing.T) {
@@ -22,8 +22,8 @@ func TestParseCPUStatSeparatesBusyAndTotalTicks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Total != 578 || got.Busy != 168 {
-		t.Fatalf("cpu = %+v, want total=578 busy=168", got)
+	if got.Total != 578 || got.Busy != 168 || got.Cores != 1 {
+		t.Fatalf("cpu = %+v, want total=578 busy=168 cores=1", got)
 	}
 }
 
