@@ -244,6 +244,26 @@ func (c Config) Validate() error {
 			if node.SSH.Address == "" || node.SSH.User == "" {
 				return fmt.Errorf("cluster %q node %q requires SSH address and user", cluster.ID, node.ID)
 			}
+			if node.SSH.KnownHostsPath == "" {
+				return fmt.Errorf("cluster %q node %q requires ssh.known_hosts_path", cluster.ID, node.ID)
+			}
+			if c.Apply.Enabled {
+				if node.ManagedConfigPath == "" {
+					return fmt.Errorf("cluster %q node %q requires managed_config_path when apply is enabled", cluster.ID, node.ID)
+				}
+				if node.ApplySQL.User == "" || node.ApplySQL.User == node.SQL.User {
+					return fmt.Errorf("cluster %q node %q requires separate apply_sql user", cluster.ID, node.ID)
+				}
+				if node.ApplySSH.User == "" || node.ApplySSH.User == node.SSH.User {
+					return fmt.Errorf("cluster %q node %q requires separate apply_ssh user", cluster.ID, node.ID)
+				}
+				if node.ApplySQL.Password == "" {
+					return fmt.Errorf("cluster %q node %q requires apply_sql credentials", cluster.ID, node.ID)
+				}
+				if node.ApplySSH.Password == "" && node.ApplySSH.KeyPath == "" {
+					return fmt.Errorf("cluster %q node %q requires apply_ssh credentials", cluster.ID, node.ID)
+				}
+			}
 		}
 	}
 	return nil

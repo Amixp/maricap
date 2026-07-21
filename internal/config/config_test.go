@@ -30,6 +30,7 @@ clusters:
           address: 10.0.0.1:22
           user: maricap
           password: ssh-secret
+          known_hosts_path: /var/lib/maricap/.ssh/known_hosts
     nodes:
       - id: db1
         role: both
@@ -43,6 +44,7 @@ clusters:
           address: 10.0.0.1:22
           user: maricap
           password: ssh-secret
+          known_hosts_path: /var/lib/maricap/.ssh/known_hosts
 `
 
 func writeConfig(t *testing.T, mode os.FileMode, body string) string {
@@ -116,5 +118,27 @@ func TestRedactedRemovesEveryCredential(t *testing.T) {
 	}
 	if strings.Count(dump, "[REDACTED]") < 3 {
 		t.Fatalf("redacted config does not mark secrets: %s", dump)
+	}
+}
+
+func TestApplyRequiresSeparateCredentialsAndManagedPath(t *testing.T) {
+	body := strings.Replace(validConfig, "schema_version: 1", "schema_version: 1\napply:\n  enabled: true", 1)
+	path := writeConfig(t, 0o600, body)
+	_, err := config.Load(path)
+	if err == nil || !strings.Contains(err.Error(), "apply_sql") {
+		t.Fatalf("Load() error=%v, want apply credential error", err)
+	}
+
+	body = strings.Replace(body, "        managed_config_path: /etc/my.cnf.d/z99-maricap.cnf\n", `        managed_config_path: /etc/my.cnf.d/z99-maricap.cnf
+        apply_sql:
+          user: maricap_apply
+          password: apply-sql-secret
+        apply_ssh:
+          user: maricap_apply
+          password: apply-ssh-secret
+`, 1)
+	path = writeConfig(t, 0o600, body)
+	if _, err := config.Load(path); err != nil {
+		t.Fatalf("Load() with separate apply credentials: %v", err)
 	}
 }

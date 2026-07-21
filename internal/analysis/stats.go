@@ -72,6 +72,24 @@ func Completeness(samples []model.MetricSample, from, to time.Time, interval tim
 	return result
 }
 
+func WorstNodeCompleteness(samples []model.MetricSample, nodes []string, from, to time.Time, interval time.Duration) float64 {
+	if len(nodes) == 0 {
+		return Completeness(samples, from, to, interval)
+	}
+	byNode := make(map[string][]model.MetricSample, len(nodes))
+	for _, sample := range samples {
+		byNode[sample.Node] = append(byNode[sample.Node], sample)
+	}
+	worst := 1.0
+	for _, node := range nodes {
+		value := Completeness(byNode[node], from, to, interval)
+		if value < worst {
+			worst = value
+		}
+	}
+	return worst
+}
+
 func Confidence(duration time.Duration, completeness float64) model.Confidence {
 	if duration < 24*time.Hour || completeness < 0.80 {
 		return model.ConfidenceLow

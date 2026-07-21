@@ -10,6 +10,7 @@ import (
 )
 
 func New(version string) *cobra.Command {
+	var configPath string
 	root := &cobra.Command{
 		Use:           "maricap",
 		Short:         "Анализ нагрузки и ёмкости MariaDB Galera Cluster",
@@ -17,10 +18,17 @@ func New(version string) *cobra.Command {
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
+	root.PersistentFlags().StringVarP(&configPath, "config", "c", "/etc/maricap/maricap.yml", "путь к конфигурации YAML")
 	root.AddCommand(newInitCommand())
-	for _, name := range []string{"discover", "serve", "status", "report", "plan", "apply", "rollback"} {
-		root.AddCommand(runtimeCommand(name))
-	}
+	root.AddCommand(
+		newDiscoverCommand(&configPath),
+		newServeCommand(&configPath),
+		newStatusCommand(&configPath),
+		newReportCommand(&configPath),
+		newPlanCommand(&configPath),
+		newApplyCommand(&configPath),
+		newRollbackCommand(&configPath),
+	)
 	root.InitDefaultHelpCmd()
 	root.InitDefaultCompletionCmd()
 	return root
@@ -50,16 +58,6 @@ func newInitCommand() *cobra.Command {
 	}
 	cmd.Flags().StringVarP(&output, "output", "o", "maricap.yml", "путь к новому YAML")
 	return cmd
-}
-
-func runtimeCommand(name string) *cobra.Command {
-	return &cobra.Command{
-		Use:   name,
-		Short: commandDescription(name),
-		RunE: func(_ *cobra.Command, _ []string) error {
-			return fmt.Errorf("command %s is unavailable without runtime", name)
-		},
-	}
 }
 
 func commandDescription(name string) string {

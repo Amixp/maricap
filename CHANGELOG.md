@@ -35,3 +35,11 @@
   tables и Galera flow control.
 - Единый источник данных для русского текстового и стабильного JSON-отчёта с
   локальными top query digests.
+- Неизменяемые планы с SHA-256 ID, topology/config fingerprints, отдельными
+  apply-учётными данными, allowlist динамических параметров, атомарным managed
+  cnf, проверкой Primary/Synced и обратным rollback с журналом `0600`.
+- Рабочие команды `discover`, `serve`, `status`, `report`, `plan`, `apply` и
+  `rollback` со стабильными exit-кодами; длительный runtime теперь собирает
+  query digests и применяет raw/digest retention.
+- Безопасность evidence усилена расчётом полноты по худшему узлу, чтобы отказ
+  одного узла не скрывался данными оставшихся участников кластера.

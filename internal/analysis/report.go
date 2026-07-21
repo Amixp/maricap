@@ -33,7 +33,11 @@ func Analyze(dataset Dataset) (model.Report, error) {
 		dataset.ISTWindow = 2 * time.Hour
 	}
 	connectionSeries := dataset.Series["maricap_mysql_threads_connected"]
-	completeness := Completeness(connectionSeries, dataset.From, dataset.To, dataset.Interval)
+	nodeIDs := make([]string, 0, len(dataset.Cluster.Nodes))
+	for _, node := range dataset.Cluster.Nodes {
+		nodeIDs = append(nodeIDs, node.ID)
+	}
+	completeness := WorstNodeCompleteness(connectionSeries, nodeIDs, dataset.From, dataset.To, dataset.Interval)
 	evidence := model.EvidenceWindow{From: dataset.From, To: dataset.To, Completeness: completeness}
 	report := model.Report{
 		SchemaVersion: 1, GeneratedAt: dataset.To.UTC(), Cluster: dataset.Cluster.ID,
@@ -109,7 +113,10 @@ func analyzeConnections(dataset Dataset, evidence model.EvidenceWindow) ([]model
 }
 
 func analyzeGCache(dataset Dataset, evidence model.EvidenceWindow) (model.Finding, bool) {
-	rates := CounterRates(dataset.Series["maricap_wsrep_replicated_bytes_total"], dataset.Interval)
+	var rates []float64
+	for _, node := range dataset.Cluster.Nodes {
+		rates = append(rates, CounterRates(samplesForNode(dataset.Series["maricap_wsrep_replicated_bytes_total"], node.ID), dataset.Interval)...)
+	}
 	if len(rates) == 0 {
 		return model.Finding{}, false
 	}

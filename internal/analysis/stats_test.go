@@ -56,3 +56,16 @@ func TestConfidenceRequiresDurationAndCompleteness(t *testing.T) {
 		t.Fatalf("incomplete confidence = %s", got)
 	}
 }
+
+func TestWorstNodeCompletenessDoesNotHideFailedNode(t *testing.T) {
+	from := time.Unix(0, 0)
+	samples := []model.MetricSample{
+		{Timestamp: from, Node: "db1"},
+		{Timestamp: from.Add(15 * time.Second), Node: "db1"},
+		{Timestamp: from, Node: "db2"},
+	}
+	got := analysis.WorstNodeCompleteness(samples, []string{"db1", "db2"}, from, from.Add(15*time.Second), 15*time.Second)
+	if got != 0.5 {
+		t.Fatalf("worst completeness=%f, want 0.5", got)
+	}
+}

@@ -110,3 +110,24 @@ func TestUpsertAndQueryDigestHour(t *testing.T) {
 		t.Fatalf("digests = %+v", got)
 	}
 }
+
+func TestPruneDigestsDeletesExpiredHours(t *testing.T) {
+	store := openStore(t)
+	ctx := context.Background()
+	now := time.Date(2026, 7, 21, 1, 0, 0, 0, time.UTC)
+	for _, hour := range []time.Time{now.Add(-91 * 24 * time.Hour), now.Add(-89 * 24 * time.Hour)} {
+		if err := store.UpsertDigest(ctx, model.DigestAggregate{
+			Hour: hour, Cluster: "prod", Node: "db1", Digest: hour.String(), DigestText: "SELECT ?",
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	deleted, err := store.PruneDigests(ctx, now.Add(-90*24*time.Hour))
+	if err != nil || deleted != 1 {
+		t.Fatalf("deleted=%d err=%v", deleted, err)
+	}
+	got, err := store.QueryDigests(ctx, "prod", now.Add(-100*24*time.Hour), now, 10)
+	if err != nil || len(got) != 1 {
+		t.Fatalf("digests=%+v err=%v", got, err)
+	}
+}

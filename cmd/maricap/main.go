@@ -12,6 +12,6 @@ var version = "dev"
 func main() {
 	if err := cli.New(version).Execute(); err != nil {
 		_, _ = fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+		os.Exit(cli.ExitCode(err))
 	}
 }

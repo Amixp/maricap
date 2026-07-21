@@ -72,3 +72,12 @@ func TestInitRefusesToOverwrite(t *testing.T) {
 		t.Fatalf("existing config was overwritten: %q", body)
 	}
 }
+
+func TestExitCodeUsesStableCategories(t *testing.T) {
+	if got := cli.ExitCode(cli.WithExitCode(cli.ExitConfiguration, os.ErrPermission)); got != cli.ExitConfiguration {
+		t.Fatalf("ExitCode()=%d", got)
+	}
+	if got := cli.ExitCode(os.ErrNotExist); got != cli.ExitRuntime {
+		t.Fatalf("default ExitCode()=%d", got)
+	}
+}

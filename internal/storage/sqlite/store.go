@@ -250,3 +250,11 @@ ORDER BY timer_wait DESC LIMIT ?`, cluster, from.UTC().UnixNano(), to.UTC().Unix
 	}
 	return result, rows.Err()
 }
+
+func (s *Store) PruneDigests(ctx context.Context, before time.Time) (int64, error) {
+	result, err := s.db.ExecContext(ctx, "DELETE FROM digest_hourly WHERE hour_ns < ?", before.UTC().UnixNano())
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
